@@ -1,4 +1,5 @@
-import {sentenceIdentity} from './data-merge.js?v=V7_4_5';
+import {checkLesson} from './daily-reading.js?v=V7_4_6';
+import {sentenceIdentity} from './data-merge.js?v=V7_4_6';
 export function createDataStore({AppStorage,getGemini,getStudyStreak,recordStudyActivity,STUDY_ACTIVITY_TYPES,STUDY_DAYS_CSV_HEADER,todayStr}) {
   const StudyStreak=new Proxy({}, {get(_target,key){const value=getStudyStreak()[key];return typeof value==='function'?value.bind(getStudyStreak()):value;}});
   const Gemini=new Proxy({}, {get(_target,key){return getGemini()[key];}});
@@ -58,7 +59,7 @@ const store = {
     const idx = history.findIndex(h => h.date === date);
     if (idx >= 0) history[idx].sessions = [...(history[idx].sessions || []), session];
     else history.unshift({ date, sessions: [session] });
-    if (history.length > 180) history.length = 180;
+    if (history.length > 180) history.splice(180,Infinity,...history.slice(180).filter(g=>g.dailyArticle));
     this.saveReadingQuizHistory(history);
     recordStudyActivity(STUDY_ACTIVITY_TYPES.READING_QUIZ, `reading:${session.id}`);
     return session;
@@ -68,6 +69,7 @@ const store = {
     const header = ['日期','分數','正確題數','總題數','使用單字','文章','題目結果','時間戳'];
     const rows = [];
     history.forEach(h => {
+      if(h.dailyArticle)rows.push([h.date,'','','','',h.dailyArticle.title,JSON.stringify({dailyArticle:h.dailyArticle}),''].map(v=>'"'+String(v).replace(/"/g,'""')+'"'));
       (h.sessions || []).forEach(s => {
         const words = (s.words || []).map(w => w.english || w.word || '').filter(Boolean).join(';');
         const qa = JSON.stringify({ questions: s.questions || [], answers: s.answers || {}, articleZh: s.articleZh || '' });
@@ -98,6 +100,10 @@ const store = {
       const ts = parseInt(cols[7] || '0') || (Date.now() + i);
       if (!date || !article) continue;
       let qa = {}; try { qa = qaRaw ? JSON.parse(qaRaw) : {}; } catch { qa = {}; }
+      if(qa.dailyArticle){
+        const a=checkLesson(qa.dailyArticle);if(a.date!==date||typeof a.url!=='string'||typeof a.source!=='string'||!Array.isArray(a.saved))throw Error('教材記錄格式不符');
+        const g=history.find(x=>x.date===date);if(!g){history.unshift({date,sessions:[],dailyArticle:a});added++;}else if(!g.dailyArticle){g.dailyArticle=a;added++;}else if(g.dailyArticle.body===a.body){g.dailyArticle.saved=[...new Set([...g.dailyArticle.saved,...a.saved])];g.dailyArticle.completed||=a.completed;}continue;
+      }
       const words = wordsStr ? wordsStr.split(';').map(w => ({ english: w.trim(), chinese: '', partOfSpeech: '' })).filter(w => w.english) : [];
       const key = String(ts) + '|' + article.slice(0, 40);
       if (seen.has(key)) continue;

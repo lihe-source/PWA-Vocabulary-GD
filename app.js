@@ -1,28 +1,29 @@
-import {createDataStore} from './data-store.js?v=V7_4_5';
-import {createGeminiService} from './gemini-service.js?v=V7_4_5';
-import {createDriveService} from './drive-service.js?v=V7_4_5';
-import {RequestCoordinator} from './request-coordinator.js?v=V7_4_5';
-import {createModal,initViewport,groupSettings,decorateControls,loadZip,boundHistory} from './ui-controller.js?v=V7_4_5';
-import { AppStorage } from './storage.js?v=V7_4_5';
-import { BackupSchema } from './backup-schema.js?v=V7_4_5';
-import { VersionManager } from './version-manager.js?v=V7_4_5';
-import { TrendChart } from './chart-renderer.js?v=V7_4_5';
-import { PUSH_CONFIG } from './push-config.js?v=V7_4_5';
-import { ReminderManager, reminderErrorMessage } from './reminder-manager.js?v=V7_4_5';
-import { StudyStreakManager, STUDY_ACTIVITY_TYPES, STUDY_DAYS_CSV_HEADER, mergeStudyDays } from './study-streak.js?v=V7_4_5';
-import { Tasks } from './task-manager.js?v=V7_4_5';
-import { request as netRequest, readableError } from './network.js?v=V7_4_5';
-import { BackupWorker } from './backup-worker-client.js?v=V7_4_5';
-import { DraftManager } from './draft-manager.js?v=V7_4_5';
+import {attachDaily} from './daily-reading.js?v=V7_4_6';
+import {createDataStore} from './data-store.js?v=V7_4_6';
+import {createGeminiService} from './gemini-service.js?v=V7_4_6';
+import {createDriveService} from './drive-service.js?v=V7_4_6';
+import {RequestCoordinator} from './request-coordinator.js?v=V7_4_6';
+import {createModal,initViewport,groupSettings,decorateControls,loadZip,boundHistory} from './ui-controller.js?v=V7_4_6';
+import { AppStorage } from './storage.js?v=V7_4_6';
+import { BackupSchema } from './backup-schema.js?v=V7_4_6';
+import { VersionManager } from './version-manager.js?v=V7_4_6';
+import { TrendChart } from './chart-renderer.js?v=V7_4_6';
+import { PUSH_CONFIG } from './push-config.js?v=V7_4_6';
+import { ReminderManager, reminderErrorMessage } from './reminder-manager.js?v=V7_4_6';
+import { StudyStreakManager, STUDY_ACTIVITY_TYPES, STUDY_DAYS_CSV_HEADER, mergeStudyDays } from './study-streak.js?v=V7_4_6';
+import { Tasks } from './task-manager.js?v=V7_4_6';
+import { request as netRequest, readableError } from './network.js?v=V7_4_6';
+import { BackupWorker } from './backup-worker-client.js?v=V7_4_6';
+import { DraftManager } from './draft-manager.js?v=V7_4_6';
 
 // ===========================
-// 英文單字複習 PWA - app.js V7_4_5
-// V7.4.5：資料合併修正、模組化、背景處理及跨裝置 UI 改善
+// 英文單字複習 PWA - app.js V7_4_6
+// V7.4.6：資料合併修正、模組化、背景處理及跨裝置 UI 改善
 // ===========================
 
-const APP_VERSION = 'V7_4_5';
-const APP_DISPLAY_VERSION = 'V7.4.5';
-const APP_CACHE_VERSION = 'Voc-PWA-V7_4_5';
+const APP_VERSION = 'V7_4_6';
+const APP_DISPLAY_VERSION = 'V7.4.6';
+const APP_CACHE_VERSION = 'Voc-PWA-V7_4_6';
 const Theme = {
   get() { return AppStorage.getItem('uiTheme') || 'dark'; },
   apply(mode = this.get()) {
@@ -1594,6 +1595,7 @@ Views.readingQuiz = {
     container.innerHTML = `
       <div class="section-header"><h1 class="section-title">練習</h1></div>
       ${renderPracticeModeSelector('reading')}
+      <section class="daily-reader"></section>
       <div class="reading-setup-card">
         <div class="reading-setup-icon">📖</div>
         <div class="reading-setup-title">文章閱讀測驗</div>
@@ -1612,6 +1614,7 @@ Views.readingQuiz = {
       </div>
       <div id="reading-generate-status"></div>
     `;
+    attachDaily(container.querySelector('.daily-reader'),{DB,AppStorage,Gemini,escapeHTML});
     bindPracticeModeSelector(container, 'reading');
     document.getElementById('reading-start-btn')?.addEventListener('click', async () => {
       const btn = document.getElementById('reading-start-btn');
@@ -3567,6 +3570,7 @@ Views.stats = {
           <option value="aiask">💬 AI 詢問</option>
         </select>
       </div>
+      <section class="daily-reader"></section>
       <div class="reading-stats-summary">
         <div><strong>${total}</strong><span>測驗次數</span></div>
         <div><strong>${avg}</strong><span>平均分數</span></div>
@@ -3599,6 +3603,7 @@ Views.stats = {
       <div style="height:20px"></div>
     `;
 
+    attachDaily(container.querySelector('.daily-reader'),{DB,AppStorage,Gemini,escapeHTML},'log');
     document.getElementById('stats-mode-select')?.addEventListener('change', (e) => {
       this.mode = e.target.value;
       if (this.mode === 'quiz') this.renderStats(container);
@@ -4447,14 +4452,14 @@ Views.settings = {
     });
     // ── 4a. 文章閱讀測驗 ──
     document.getElementById('export-reading-btn')?.addEventListener('click', () => {
-      if (!totalReading) { showToast('尚無文章閱讀測驗記錄'); return; }
+      if (!readingHistoryAll.length) { showToast('尚無文章閱讀記錄'); return; }
       downloadCSV(DB.exportReadingQuizCSV(), `reading_${dateTag}.csv`);
       showToast('✓ 文章閱讀測驗 CSV 已匯出');
     });
     document.getElementById('clear-reading-btn')?.addEventListener('click', () => {
       confirmClear('清除文章閱讀測驗記錄',
         `確定要清除全部 ${totalReading} 次文章閱讀測驗記錄嗎？此操作無法復原。`,
-        () => { DB.saveReadingQuizHistory([]); showToast('已清除文章閱讀測驗記錄'); this.render(container); });
+        () => { DB.saveReadingQuizHistory(DB.getReadingQuizHistory().filter(g=>g.dailyArticle).map(g=>({...g,sessions:[]}))); showToast('已清除文章閱讀測驗記錄'); this.render(container); });
     });
 
     // ── 4b. 文章撰寫 ──
@@ -4882,7 +4887,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const bootstrapGDriveInBackground = async () => {
     if (!navigator.onLine || !DB.getGDriveClientId()) return;
     try {
-      // V7.4.5: page startup must never launch Google OAuth UI. Only reuse an
+      // V7.4.6: page startup must never launch Google OAuth UI. Only reuse an
       // access token that is already valid in this PWA session. If the app was
       // fully closed, authorization waits for an explicit cloud action.
       const restored = GDrive.isSignedIn() || GDrive.tryRestoreFromStorage();

@@ -74,7 +74,7 @@ function containsCollections(local, cloud) {
       .some(cloudWrong => String(cloudWrong?.english || '').toLowerCase() === String(localWrong?.english || '').toLowerCase()))
   );
   const sessionsContained = (localGroups, cloudGroups) => includesByKey(localGroups, cloudGroups,
-    group => String(group?.date || ''), (a, b) => includesByKey(safeArray(a?.sessions), safeArray(b?.sessions),
+    group => String(group?.date || ''), (a, b) => (!a.dailyArticle || stable(a.dailyArticle)===stable(b.dailyArticle)) && includesByKey(safeArray(a?.sessions), safeArray(b?.sessions),
       (session, i) => keyOf(session, `${stable(session).slice(0, 160)}:${i}`),
       (localSession, cloudSession) => stable(localSession) === stable(cloudSession)));
   const studyDays = includesByKey(local.studyDays, cloud.studyDays, day => String(day?.date || ''), (a, b) =>
@@ -130,6 +130,7 @@ export const BackupSchema = {
       practice: c.history.length,
       boosted: c.boosted.length,
       reading,
+      dailyReadings:c.readingQuizHistory.filter(g=>g?.dailyArticle).length,
       essay,
       aiAsk: c.aiAskHistory.length,
       studyDays: c.studyDays.length
@@ -220,7 +221,7 @@ export const BackupSchema = {
     const cloudCounts = this.counts(cloudData);
     const keys = ['words', 'examples', 'practice', 'boosted', 'reading', 'essay', 'aiAsk'];
     if ((Number(localData?.schemaVersion) || 0) >= 8 && (Number(cloudData?.schemaVersion) || 0) >= 8) {
-      keys.push('studyDays');
+      keys.push('studyDays','dailyReadings');
     }
     const cloudLess = keys.some(key => (cloudCounts[key] || 0) < (localCounts[key] || 0));
     const cloudMore = keys.some(key => (cloudCounts[key] || 0) > (localCounts[key] || 0));
