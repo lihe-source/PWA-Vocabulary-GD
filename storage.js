@@ -18,6 +18,8 @@ const INDEXED_KEYS = new Set([
   'vocabularyDrafts'
 ]);
 
+const isProgress = key => /^dailyProgress:\d{4}-\d{2}-\d{2}$/.test(key);
+const isIndexed = key => INDEXED_KEYS.has(key) || isProgress(key);
 const EMPTY_INDEXED_VALUES = {
   geminiApiKey: '',
   vocabularyDrafts: '{}',
@@ -65,6 +67,7 @@ export class StorageBridge {
       const recordMap = new Map(records.map(record => [record.key, record]));
       this.diskRevision = recordMap.get('_revision')?.value || '';
       const migrations = [];
+      for (const key of [...recordMap.keys(), ...this.cache.keys()]) if (isProgress(key)) INDEXED_KEYS.add(key);
 
       for (const key of INDEXED_KEYS) {
         const record = recordMap.get(key);
@@ -147,6 +150,7 @@ export class StorageBridge {
       const run = async () => {
         try {
           await this._putRecords([[key,stringValue]]);
+          if(key==='readingQuizHistory')this._forgetProgress();
           this.committed.set(key, stringValue);
           this.errors.delete(key);
           this._localRemove(key);
@@ -165,7 +169,7 @@ export class StorageBridge {
       this._queue(pending);
       return;
     }
-    try { localStorage.setItem(key,stringValue); this.cache.set(key,stringValue); this.committed.set(key,stringValue); this.errors.delete(key); }
+    try { localStorage.setItem(key,stringValue);if(key==="readingQuizHistory")this._forgetProgress(); this.cache.set(key,stringValue); this.committed.set(key,stringValue); this.errors.delete(key); }
     catch(error) { this._failure(key,error,()=>this.setItem(key,stringValue)); throw error; }
   }
 
@@ -207,30 +211,39 @@ export class StorageBridge {
     if (localRevision !== this.revision || this.pending.size || this.batchActive) return false;
     const revision=records.find(x=>x.key==='_revision')?.value || '';
     if(revision===this.diskRevision) return false;
-    for(const key of INDEXED_KEYS) { this.cache.delete(key);this.committed.delete(key); }
-    for(const record of records) if(INDEXED_KEYS.has(record.key)) {this.cache.set(record.key,record.value);this.committed.set(record.key,record.value);}
+    for(const key of this.cache.keys()) if(isIndexed(key)) { this.cache.delete(key);this.committed.delete(key); }
+    for(const record of records) if(isIndexed(record.key)) {this.cache.set(record.key,record.value);this.committed.set(record.key,record.value);}
     this.diskRevision=revision;this.revision++;this._emit();return true;
+  }
+
+  _forgetProgress() {
+    for(const key of this.cache.keys()) if(isProgress(key)) {
+      this.cache.delete(key); this.committed.delete(key); this._localRemove(key);
+    }
   }
 
   async setItemsBatch(entries, {expectedRevision} = {}) {
     if(this.batchActive) throw new Error('TASK_ALREADY_RUNNING');
     await this.flush();
+    if(this.batchActive) throw new Error('TASK_ALREADY_RUNNING');
     if(expectedRevision !== undefined && expectedRevision !== this.revision) throw new Error('LOCAL_DATA_CHANGED');
     const pairs = Array.isArray(entries) ? entries : Object.entries(entries || {});
     if (!pairs.length) return;
     // Restore transactions must use IndexedDB, including study days.
     if (!this.db || this.fallback) throw new Error('SNAPSHOT_UNAVAILABLE');
-    if (pairs.some(([key])=>!INDEXED_KEYS.has(key))) throw new Error('BATCH_KEY_NOT_INDEXED');
+    if (pairs.some(([key])=>!isIndexed(key))) throw new Error('BATCH_KEY_NOT_INDEXED');
     this.batchActive=true;
+    let finish;this._queue(new Promise(resolve=>{finish=resolve;}));
     try {
       await this._putRecords(pairs.map(([key,value])=>[key,String(value)]));
+      if(pairs.some(([key])=>key==='readingQuizHistory')) this._forgetProgress();
       for(const [key,value] of pairs) {
         const stringValue=String(value);
         this.cache.set(key,stringValue);this.committed.set(key,stringValue);this._localRemove(key);
         this.keyVersions.set(key,(this.keyVersions.get(key)||0)+1);
       }
-      this.revision++;this._emit();
-    } finally {this.batchActive=false;}
+      this.revision++;
+    } finally {this.batchActive=false;finish();queueMicrotask(()=>this._emit());}
   }
 
   async createRecoverySnapshot(payload, reason = 'manual') {
@@ -310,6 +323,9 @@ export class StorageBridge {
       const req=store.get('_revision');
       req.onsuccess=()=>{
         if ((req.result?.value || '') !== this.diskRevision) { conflict=true;tx.abort();return; }
+        // A full replacement already contains all progress. Drop old deltas in the same transaction.
+        if(entries.some(([key])=>key==='readingQuizHistory'))
+          store.delete(IDBKeyRange.bound('dailyProgress:', 'dailyProgress:~'));
         for (const [key, value] of entries) store.put({ key, value, updatedAt });
         store.put({key:'_revision',value:revision,updatedAt});
       };

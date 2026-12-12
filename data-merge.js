@@ -1,4 +1,5 @@
-import { mergeStudyDays } from './study-streak.js?v=V7_4_6';
+import {mergeLessons} from './learning-index.js?v=V7_4_7';
+import { mergeStudyDays } from './study-streak.js?v=V7_4_7';
 
 export const COLLECTION_STORAGE = Object.freeze({words:'vocabWords',history:'practiceHistory',sentences:'sentenceLog',imported:'importedSentences',boosted:'boostedWords',readingQuizHistory:'readingQuizHistory',essayHistory:'essayHistory',aiAskHistory:'aiAskHistory',studyDays:'studyActivityDays'});
 const stable = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key,item[key]])) : item);
@@ -61,12 +62,15 @@ export function mergeCollections(local = {}, incoming = {}, mode = 'merge', sour
       });
     } else if (name === 'readingQuizHistory' || name === 'essayHistory') {
       report[name] = {added:0,duplicates:0,conflicts:0};
-      const groups = new Map(a.map(group=>[group.date,{...group,sessions:[...(group.sessions || [])]}]));
+      const groups = new Map(structuredClone(a).map(group=>[group.date,{...group,sessions:[...(group.sessions || [])]}]));
       for (const group of b) {
-        const existing = groups.get(group.date) || {...group,sessions:[]};
+        const existing = groups.get(group.date) || {date:group.date,sessions:[]};
         if(group.dailyArticle){
-          if(!existing.dailyArticle)existing.dailyArticle=group.dailyArticle;
-          else if(existing.dailyArticle.body===group.dailyArticle.body)existing.dailyArticle={...existing.dailyArticle,completed:!!(existing.dailyArticle.completed||group.dailyArticle.completed),saved:[...new Set([...(existing.dailyArticle.saved||[]),...(group.dailyArticle.saved||[])])]};
+          const had=!!existing.dailyArticle;
+          const added=mergeLessons(existing,group);
+          report[name].added+=added;
+          if(had && added)report[name].conflicts+=added;
+          if(!added)report[name].duplicates++;
         }
         const counts = {...report[name]};
         existing.sessions = unique(name,existing.sessions,group.sessions || [],sessionKey);

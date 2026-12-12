@@ -1,29 +1,30 @@
-import {attachDaily} from './daily-reading.js?v=V7_4_6';
-import {createDataStore} from './data-store.js?v=V7_4_6';
-import {createGeminiService} from './gemini-service.js?v=V7_4_6';
-import {createDriveService} from './drive-service.js?v=V7_4_6';
-import {RequestCoordinator} from './request-coordinator.js?v=V7_4_6';
-import {createModal,initViewport,groupSettings,decorateControls,loadZip,boundHistory} from './ui-controller.js?v=V7_4_6';
-import { AppStorage } from './storage.js?v=V7_4_6';
-import { BackupSchema } from './backup-schema.js?v=V7_4_6';
-import { VersionManager } from './version-manager.js?v=V7_4_6';
-import { TrendChart } from './chart-renderer.js?v=V7_4_6';
-import { PUSH_CONFIG } from './push-config.js?v=V7_4_6';
-import { ReminderManager, reminderErrorMessage } from './reminder-manager.js?v=V7_4_6';
-import { StudyStreakManager, STUDY_ACTIVITY_TYPES, STUDY_DAYS_CSV_HEADER, mergeStudyDays } from './study-streak.js?v=V7_4_6';
-import { Tasks } from './task-manager.js?v=V7_4_6';
-import { request as netRequest, readableError } from './network.js?v=V7_4_6';
-import { BackupWorker } from './backup-worker-client.js?v=V7_4_6';
-import { DraftManager } from './draft-manager.js?v=V7_4_6';
+import {sampleWords} from './learning-index.js?v=V7_4_7';
+import {attachDaily,issueDate} from './daily-reading.js?v=V7_4_7';
+import {createDataStore} from './data-store.js?v=V7_4_7';
+import {createGeminiService} from './gemini-service.js?v=V7_4_7';
+import {createDriveService} from './drive-service.js?v=V7_4_7';
+import {RequestCoordinator} from './request-coordinator.js?v=V7_4_7';
+import {createModal,initViewport,groupSettings,decorateControls,loadZip,boundHistory} from './ui-controller.js?v=V7_4_7';
+import { AppStorage } from './storage.js?v=V7_4_7';
+import { BackupSchema } from './backup-schema.js?v=V7_4_7';
+import { VersionManager } from './version-manager.js?v=V7_4_7';
+import { TrendChart } from './chart-renderer.js?v=V7_4_7';
+import { PUSH_CONFIG } from './push-config.js?v=V7_4_7';
+import { ReminderManager, reminderErrorMessage } from './reminder-manager.js?v=V7_4_7';
+import { StudyStreakManager, STUDY_ACTIVITY_TYPES, STUDY_DAYS_CSV_HEADER, mergeStudyDays } from './study-streak.js?v=V7_4_7';
+import { Tasks } from './task-manager.js?v=V7_4_7';
+import { request as netRequest, readableError } from './network.js?v=V7_4_7';
+import { BackupWorker } from './backup-worker-client.js?v=V7_4_7';
+import { DraftManager } from './draft-manager.js?v=V7_4_7';
 
 // ===========================
-// 英文單字複習 PWA - app.js V7_4_6
-// V7.4.6：資料合併修正、模組化、背景處理及跨裝置 UI 改善
+// 英文單字複習 PWA - app.js V7_4_7
+// V7.4.7：資料合併修正、模組化、背景處理及跨裝置 UI 改善
 // ===========================
 
-const APP_VERSION = 'V7_4_6';
-const APP_DISPLAY_VERSION = 'V7.4.6';
-const APP_CACHE_VERSION = 'Voc-PWA-V7_4_6';
+const APP_VERSION = 'V7_4_7';
+const APP_DISPLAY_VERSION = 'V7.4.7';
+const APP_CACHE_VERSION = 'Voc-PWA-V7_4_7';
 const Theme = {
   get() { return AppStorage.getItem('uiTheme') || 'dark'; },
   apply(mode = this.get()) {
@@ -44,7 +45,7 @@ Theme.init();
 const canActivateAppUpdate = () => {
   const storageStatus = AppStorage.getStatus();
   if (Tasks.busy || storageStatus.pending || storageStatus.failed) return false;
-  if (document.querySelector('#quiz-ghost-input, .essay-textarea, .reading-quiz-shell, .reading-loading, .ai-loading')) return false;
+  if (document.querySelector('#quiz-ghost-input, .essay-textarea, .reading-quiz-shell, .daily-body, .reading-loading, .ai-loading')) return false;
   const aiAskInput = document.querySelector('.aiask-textarea');
   return !String(aiAskInput?.value || '').trim();
 };
@@ -634,14 +635,10 @@ function todayStr() {
   return `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`;
 }
 function selectWords(count, mode, boostedIds) {
-  const all = DB.getWords(); if (!all.length) return [];
-  let pool = mode === 'newest' ? [...all].sort((a,b)=>b.id-a.id).slice(0,Math.max(count*2,30)) : [...all];
-  const weighted = [];
-  pool.forEach(w => { const wt = boostedIds.includes(w.id)?(w.frequencyWeight||1)*3:(w.frequencyWeight||1); for(let i=0;i<wt;i++) weighted.push(w); });
-  const selected=[], usedIds=new Set(), shuffled=[...weighted].sort(()=>Math.random()-0.5);
-  for(const w of shuffled) { if(!usedIds.has(w.id)){ usedIds.add(w.id); selected.push(w); if(selected.length>=count)break;} }
-  return selected;
+  const pool=mode==='newest'?DB.wordPage({sort:'createdAt',limit:Math.max(2*count,30)}).items:DB.getWords();
+  return sampleWords(pool,count,boostedIds);
 }
+function ipa(text){return escapeHTML(String(text).trim().replace(/^\/+|\/+$/g,''));}
 function escapeRegex(value) { return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 function highlightEn(text, word) {
   const safeText = escapeHTML(text);
@@ -732,9 +729,22 @@ const Router = {
     this._doNavigate(view, params);
   },
   scrollPositions:new Map(),
-  _doNavigate(view, params) {
+  _doNavigate(view, params = {}) {
     const scroller=document.getElementById('view-container');
+    const previous=scroller.firstElementChild;
+    if(previous && this.currentView===view && view!=='practice' && !params.refresh &&
+       previous.dataset.revision===String(AppStorage.revision) && view!=='stats') {
+      scroller.scrollTop=0;return;
+    }
+    if(previous && this.currentView==='database' && previous.querySelector('#db-list') &&
+       !Views.database.deleteMode && !Views.database.aiCorrectMode && !Tasks.busy && !AppStorage.getStatus().pending &&
+       !previous.querySelector('.ai-loading') && previous.querySelectorAll('.db-word-card').length<=160){
+      this.databaseCache={node:previous,revision:AppStorage.revision};
+    }
+    scroller.querySelector('.daily-reader')?.dispose?.();
     this.scrollPositions.set(this.currentView,scroller.scrollTop);
+    if(this.currentView==='database')Views.database.innerTop=scroller.querySelector('.db-list-scroll')?.scrollTop||0;
+    if(this.currentView==='home')Views.home.historyOpen=!!scroller.querySelector('.sentence-log-section')?.open;
     Requests.cancel();
     Views.stats.chartInstance?.destroy?.();
     if (this.currentView === 'practice') Views.practice?.cleanupQuiz?.();
@@ -742,11 +752,27 @@ const Router = {
     this.currentView = view;
     const container = document.getElementById('view-container');
     container.innerHTML = '';
+    if(view==='database'&&this.databaseCache){
+      const {node,revision}=this.databaseCache;this.databaseCache=null;
+      if(revision===AppStorage.revision && !AppStorage.getStatus().failed){
+        container.appendChild(node);
+        node.querySelector('.db-list-scroll').scrollTop=Views.database.innerTop||0;
+        container.scrollTop=this.scrollPositions.get(view)||0;window.updateScrollFabs?.();return;
+      }
+    }
     const viewDiv = document.createElement('div');
+    viewDiv.dataset.revision=String(AppStorage.revision);
     viewDiv.id = `${view}-view`; viewDiv.className = 'view-enter';
     container.appendChild(viewDiv);
-    Views[view].render(viewDiv, params);
-    requestAnimationFrame(()=>{scroller.scrollTop=this.scrollPositions.get(view)||0;decorateControls(viewDiv);});
+    if(view==='practice' && params.mode==='reading') Views.readingQuiz.render(viewDiv,params.daily);
+    else if(view==='practice'&&params.mode==='essay') Views.essay.render(viewDiv);
+    else if(view==='practice'&&params.mode==='aiask') Views.aiAsk.render(viewDiv);
+    else Views[view].render(viewDiv, params);
+    requestAnimationFrame(()=>{
+      if(!viewDiv.isConnected)return;
+      if(!viewDiv.querySelector('.daily-body'))scroller.scrollTop=params.mode||view==='practice'?0:this.scrollPositions.get(view)||0;
+      decorateControls(viewDiv);
+    });
     setTimeout(() => {
       window.updateScrollFabs?.();
       resumeAppUpdateWhenSafe();
@@ -763,6 +789,8 @@ const Views = {};
 Views.home = {
   render(container) {
     const streak = StudyStreak.getSummary();
+    const daily=DB.article(issueDate());
+    const dailyMeta=daily?(daily.completed?'已讀完':'閱讀中')+' · 已收錄 '+daily.words.filter(w=>DB.hasWord(w.lemma)).length+' / '+daily.words.length+' 詞':'點選取得今日文章';
     const practicedDates = new Set(StudyStreak.getDays().map(day => day.date));
     const weekdayNames = ['日','一','二','三','四','五','六'];
     const weekDots = Array.from({length:7},(_,index)=>{
@@ -793,26 +821,27 @@ Views.home = {
         </button>
         <div class="home-menu-grid">
           <button class="menu-card" data-nav="practice" data-practice-mode="quiz"><div class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></div><div class="menu-card-copy"><div class="menu-card-title">單字拼寫</div><div class="menu-card-sub">聽音拼字・加深記憶</div></div></button>
-          <button class="menu-card" data-nav="practice" data-practice-mode="reading"><div class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div><div class="menu-card-copy"><div class="menu-card-title">閱讀測驗</div><div class="menu-card-sub">閱讀理解・強化語感</div></div></button>
+          <button class="menu-card" data-nav="practice" data-practice-mode="reading"><div class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div><div class="menu-card-copy"><div class="menu-card-title">文章閱讀</div><div class="menu-card-sub">閱讀理解・強化語感</div></div></button>
           <button class="menu-card" data-nav="practice" data-practice-mode="essay"><div class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h6"/></svg></div><div class="menu-card-copy"><div class="menu-card-title">文章撰寫</div><div class="menu-card-sub">練習表達・提升寫作</div></div></button>
           <button class="menu-card" data-nav="practice" data-practice-mode="aiask"><div class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></div><div class="menu-card-copy"><div class="menu-card-title">AI 問答</div><div class="menu-card-sub">即時解答・深入學習</div></div></button>
         </div>
-        <div class="home-hero" id="hero-card">
+        <button class="home-daily" data-nav="practice" data-practice-mode="reading" data-today="yes">
+          <span><small>每日英文新知 · ${issueDate()}</small><strong>${daily?escapeHTML(daily.title):'今天讀一篇英文短文'}</strong></span>
+          <span>${dailyMeta} →</span>
+        </button>
+        <div class="home-hero"  id="hero-card">
           <div class="hero-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6M10 22h4"/><path d="M8 14a7 7 0 1 1 8 0c-1 1-1 2-1 2H9s0-1-1-2z"/></svg>今日例句</div>
           <div id="hero-content"><div class="hero-idle"><div>點右上角 ↻ 生成今日例句</div></div></div>
           <button class="hero-refresh-btn" id="hero-refresh" title="重新生成" aria-label="重新生成今日例句"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"/></svg></button>
         </div>
-        <div class="sentence-log-section"><div class="sentence-log-header"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h6"/></svg>每日例句記錄</div><div id="sentence-log-content"></div></div>
+        <details class="sentence-log-section"><summary class="sentence-log-header"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h6"/></svg>每日例句記錄</summary><div id="sentence-log-content"></div></details>
       </div>`;
     container.querySelectorAll('[data-nav]').forEach(el => el.addEventListener('click', () => {
-      Router.navigate(el.dataset.nav);
-      const mode=el.dataset.practiceMode;
-      const target=document.getElementById('practice-view');
-      if(!mode||!target)return;
-      if(mode==='essay')Views.essay.render(target);
-      else if(mode==='reading')Views.readingQuiz.render(target);
-      else if(mode==='aiask')Views.aiAsk.render(target);
+      Router.navigate(el.dataset.nav,{mode:el.dataset.practiceMode||'quiz',daily:!!el.dataset.today});
     }));
+    const history=container.querySelector('.sentence-log-section');
+    history.open=!!this.historyOpen;
+    history.ontoggle=()=>{if(history.open)this.renderSentenceLog();};
     document.getElementById('hero-refresh')?.addEventListener('click', () => this.loadSentence(true));
     const cached = DB.getTodaySentenceAny();
     if (cached) this.displaySentence(cached);
@@ -872,23 +901,23 @@ Views.home = {
     heroContent.innerHTML = `
       <div class="hero-sentence">
         <div>${highlightEn(entry.en, entry.wordEn)}</div>
-        <span class="zh-text">${highlightZh(entry.zh, entry.wordZh)}</span>
+        <details class="translation"><summary>中文翻譯</summary><span class="zh-text">${highlightZh(entry.zh, entry.wordZh)}</span></details>
         <div style="margin-top:8px;display:flex;align-items:center;gap:6px">
           <span class="log-word-chip" style="margin:0">${escapeHTML(entry.wordEn)} <span style="opacity:0.6;font-size:10px">${escapeHTML(entry.wordPos||'')}</span></span>
           ${sourceTag}
         </div>
       </div>`;
   },
-  renderSentenceLog() {
+  renderSentenceLog(limit=5) {
     const logContent = document.getElementById('sentence-log-content');
-    if (!logContent) return;
+    if (!logContent?.parentElement.open) return;
     const log = DB.getCombinedSentenceLog();
     if (!log.length) {
       logContent.innerHTML = `<div class="log-empty">尚無例句記錄<br><span style="font-size:12px">可生成 AI 例句，或在設定頁匯入 CSV 例句</span></div>`;
       return;
     }
-    // Show all entries in a scrollable container (shows ~4 at a time)
-    logContent.innerHTML = `<div class="sentence-log-scroll">${log.map(entry => `
+
+    logContent.innerHTML = `<div class="sentence-log-scroll">${log.slice(0,limit).map(entry => `
       <div class="log-entry-card">
         <div class="log-entry-header">
           <span class="log-date">${escapeHTML(entry.date)}</span>
@@ -898,6 +927,11 @@ Views.home = {
         <div class="log-entry-en">${highlightEn(entry.en, entry.wordEn)}</div>
         <div class="log-entry-zh">${highlightZh(entry.zh, entry.wordZh)}</div>
       </div>`).join('')}</div>`;
+    if(log.length>limit){
+      const more=document.createElement('button');more.className='db-load-more';
+      more.textContent='顯示更多例句（'+limit+' / '+log.length+'）';
+      more.onclick=()=>this.renderSentenceLog(limit+10);logContent.append(more);
+    }
   }
 };
 
@@ -915,7 +949,7 @@ function renderPracticeModeSelector(currentMode = 'quiz') {
       <select class="practice-mode-select" id="practice-mode-select" aria-label="選擇練習模式">
         <option value="quiz" ${isQuiz ? 'selected' : ''}>📝 單字拼寫</option>
         <option value="essay" ${isEssay ? 'selected' : ''}>✍️ 文章撰寫</option>
-        <option value="reading" ${isReading ? 'selected' : ''}>📖 文章閱讀測驗</option>
+        <option value="reading" ${isReading ? 'selected' : ''}>📖 文章閱讀</option>
         <option value="aiask" ${isAiAsk ? 'selected' : ''}>💬 AI 詢問</option>
       </select>
     </div>`;
@@ -926,6 +960,7 @@ function bindPracticeModeSelector(container, currentMode = 'quiz') {
   const selector = container.querySelector('#practice-mode-select');
   if (!selector) return;
   selector.addEventListener('change', (e) => {
+    container.querySelector('.daily-reader')?.dispose?.();
     const mode = e.target.value; Requests.cancel();
     if (mode === currentMode) return;
     Router.essayActive = false;
@@ -1041,7 +1076,7 @@ Views.practice = {
   },
   renderSetup(container) {
     Router.quizActive = false;
-    const totalWords = DB.getWords().length;
+    const totalWords = DB.wordCount();
     container.innerHTML = `
       <div class="section-header"><h1 class="section-title">練習</h1></div>
       ${renderPracticeModeSelector('quiz')}
@@ -1093,14 +1128,18 @@ Views.practice = {
       void Sound.unlock(); // Prime AudioContext on user gesture before quiz starts
       const selected = selectWords(state.selectedCount, state.selectedMode, DB.getBoostedWords());
       if (!selected.length) { showToast('沒有可練習的單字'); return; }
-      state.words = selected; state.currentIdx = 0; state.wrongWords = []; state.phase = 'quiz';
-      state.showAnswer = false; state.waitingRetype = false;
-      this._pendingWrongIds.clear();
-      Router.quizActive = true; this.initQuizShell(container);
-      // Pre-warm speech synthesis so first word has voices ready
-      if (window.speechSynthesis) { window.speechSynthesis.getVoices(); }
-      this.renderQuiz(container);
+      this.startWords(container,selected);
     });
+  },
+  startWords(container,selected){
+    const state=this.state;
+    state.words=selected;state.currentIdx=0;state.wrongWords=[];state.phase='quiz';
+    state.showAnswer=false;state.waitingRetype=false;
+    this._pendingWrongIds.clear();
+    Router.quizActive=true;this.initQuizShell(container);
+    document.getElementById('view-container').scrollTop=0;
+    window.speechSynthesis?.getVoices();
+    this.renderQuiz(container);
   },
   initQuizShell(container) {
     container.innerHTML = `
@@ -1158,7 +1197,7 @@ Views.practice = {
         <div class="quiz-chinese">${escapeHTML(word.chinese)}</div>
         <div class="quiz-phonetic-row">
           <span class="quiz-pos">${escapeHTML(word.partOfSpeech)}</span>
-          ${word.phonetic ? `<span class="quiz-phonetic">/${escapeHTML(word.phonetic)}/</span>` : ''}
+          ${word.phonetic ? `<span class="quiz-phonetic">/${ipa(word.phonetic)}/</span>` : ''}
           <button class="tts-inline-btn ${ttsOn?'':'tts-off'}" id="tts-replay-btn" title="${ttsOn?'再聽一次':'發音已關閉'}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>${ttsOn?`<path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>`:`<line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>`}</svg>
           </button>
@@ -1529,7 +1568,8 @@ Views.practice = {
     const state = this.state; const total = state.words.length; const wrongCount = state.wrongWords.length;
     const correctCount = total - wrongCount; const pct = total > 0 ? Math.round((correctCount/total)*100) : 0;
     state.phase = 'result';
-    this._flushWrongCounts();
+    DB.finishSpelling(state.words,state.wrongWords,this._pendingWrongIds);
+    this._pendingWrongIds.clear();
     const sessionDetails = state.wrongWords.map(w=>({english:w.english,partOfSpeech:w.partOfSpeech,chinese:w.chinese}));
     this._resultTimer = setTimeout(() => {
       this._resultTimer = null;
@@ -1575,6 +1615,16 @@ Views.practice = {
 // ===========================
 // READING QUIZ VIEW
 // ===========================
+function readingDeps(){
+  return {DB,AppStorage,Gemini,escapeHTML,cancel:()=>Requests.cancel(),speak:text=>TTS.speakWhenReady(text,0.82),
+    refreshQuiz:()=>{const start=document.getElementById('reading-start-btn');if(start){start.disabled=!DB.getApiKey()||DB.wordCount()<5;const info=document.getElementById('reading-required');if(info){info.hidden=DB.wordCount()>=5;info.textContent='資料庫至少需要 5 個單字，目前只有 '+DB.wordCount()+' 個';}}},
+    practice:pool=>{
+      void Sound.unlock();
+      if(Router.currentView!=='practice')Router.navigate('practice');
+      Views.practice.startWords(document.getElementById('practice-view'),sampleWords(pool,pool.length,[]));
+    }
+  };
+}
 Views.readingQuiz = {
   state: { phase: 'setup', words: [], article: '', articleZh: '', questions: [], answers: {}, submitted: false, score: 0, correct: 0, translationLoading: false },
 
@@ -1582,14 +1632,14 @@ Views.readingQuiz = {
     return { phase: 'setup', words: [], article: '', articleZh: '', questions: [], answers: {}, submitted: false, score: 0, correct: 0, translationLoading: false };
   },
 
-  render(container) {
+  render(container,daily=false) {
     this.state = this._blankState();
-    this.renderSetup(container);
+    this.renderSetup(container,daily);
   },
 
-  renderSetup(container) {
+  renderSetup(container,daily=false) {
     Router.quizActive = false;
-    const totalWords = DB.getWords().length;
+    const totalWords = DB.wordCount();
     const hasKey = !!DB.getApiKey();
     const canStart = totalWords >= 5 && hasKey;
     container.innerHTML = `
@@ -1609,12 +1659,12 @@ Views.readingQuiz = {
           <div><strong>100</strong><span>滿分</span></div>
         </div>
         ${!hasKey ? `<div class="no-api-warning" style="margin-top:12px">請先在設定頁填入 Gemini API Key</div>` : ''}
-        ${totalWords < 5 ? `<div class="no-api-warning" style="margin-top:12px">資料庫至少需要 5 個單字，目前只有 ${totalWords} 個</div>` : ''}
+        ${totalWords < 5 ? `<div class="no-api-warning" id="reading-required" style="margin-top:12px">資料庫至少需要 5 個單字，目前只有 ${totalWords} 個</div>` : ''}
         <button class="btn-primary" id="reading-start-btn" ${canStart ? '' : 'disabled'}>生成文章並開始測驗</button>
       </div>
       <div id="reading-generate-status"></div>
     `;
-    attachDaily(container.querySelector('.daily-reader'),{DB,AppStorage,Gemini,escapeHTML});
+    attachDaily(container.querySelector('.daily-reader'),readingDeps(),daily?'today':'');
     bindPracticeModeSelector(container, 'reading');
     document.getElementById('reading-start-btn')?.addEventListener('click', async () => {
       const btn = document.getElementById('reading-start-btn');
@@ -1927,109 +1977,89 @@ Views.database = {
   pageSize: 80,
   visibleCount: 80,
   sortMode: AppStorage.getItem('dbSortMode') || 'createdAt',
-  render(container) { this.deleteMode = false; this.selectedIds = new Set(); this.aiCorrectMode = false; this.aiCorrectIds = new Set(); this.visibleCount=this.pageSize;this.renderList(container); },
-  _sortWords(words) {
-    const arr = [...words];
-    if (this.sortMode === 'alpha') {
-      arr.sort((a, b) => a.english.localeCompare(b.english));
-    } else if (this.sortMode === 'wrongCount') {
-      arr.sort((a, b) => (b.wrongCount || 0) - (a.wrongCount || 0));
-    } else {
-      // createdAt: newest first (default)
-      arr.sort((a, b) => {
-        const ta = a.createdAt || ''; const tb = b.createdAt || '';
-        if (ta === tb) return b.id.localeCompare(a.id);
-        return tb.localeCompare(ta);
-      });
-    }
-    return arr;
-  },
-  // Lightweight refresh: update only the word list + badge without destroying lookup card state
-  _refreshWordList(container) {
-    const rawWords = DB.getWords();
-    const allWords = this._sortWords(rawWords);
-    const words = allWords.slice(0,this.visibleCount);
+  render(container) { this.deleteMode = false; this.selectedIds = new Set(); this.aiCorrectMode = false; this.aiCorrectIds = new Set(); this.renderList(container); },
+  query:'',filter:'',innerTop:0,
+  _refreshWordList(container,offset=0) {
+    const {items:words,count,total}=DB.wordPage({query:this.query,filter:this.filter,sort:this.sortMode,limit:this.visibleCount,offset});
     const dm  = this.deleteMode;  const sel = this.selectedIds;
     const acm = this.aiCorrectMode; const acs = this.aiCorrectIds;
     // Update badge
     const badge = container.querySelector('.word-count-badge');
-    if (badge) badge.textContent = allWords.length + ' 個單字';
+    if (badge) badge.textContent = (count===total?total:count+' / '+total) + ' 個單字';
+    const del=container.querySelector('#delete-toggle-btn'),correct=container.querySelector('#ai-correct-btn');
+    if(del){del.disabled=!total;del.style.opacity=total?'':'0.4';}
+    if(correct){correct.disabled=!total||!DB.getApiKey();correct.style.opacity=correct.disabled?'0.4':'';}
     // Update list
     const listEl = container.querySelector('#db-list');
     if (!listEl) return;
-    if (allWords.length === 0) {
+    if(!count && total){listEl.innerHTML='<div class="db-empty">找不到符合條件的單字</div>';return;}
+    if (total === 0) {
       listEl.innerHTML = `<div class="db-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:block;margin:auto"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><div class="db-empty-title">資料庫是空的</div><div class="db-empty-sub">點選「新增」或從 ECDICT 搜尋加入單字</div></div>`;
       return;
     }
-    listEl.innerHTML = words.map(w => {
+    if(!offset)listEl.replaceChildren();
+    listEl.querySelector('#db-load-more')?.remove();
+    const html = words.map(w => {
       const boosted = DB.isBoosted(w.id);
       return `<div class="db-word-card ${dm?'delete-mode':acm?'ai-correct-mode':''}" data-id="${escapeAttr(w.id)}">
         <div class="db-checkbox ${dm&&sel.has(w.id)?'checked':acm&&acs.has(w.id)?'checked ai-check':''}" data-id="${escapeAttr(w.id)}"></div>
         <div class="db-word-main">
           <div class="db-word-en">${escapeHTML(w.english)}${w.partOfSpeech?`<span class="db-word-pos">${escapeHTML(w.partOfSpeech)}</span>`:''}${boosted?'<span class="boost-badge">⚡</span>':''}</div>
-          ${w.phonetic?`<div class="db-word-phonetic">/${escapeHTML(w.phonetic)}/</div>`:''}
+          ${w.phonetic?`<div class="db-word-phonetic">/${ipa(w.phonetic)}/</div>`:''}
           <div class="db-word-zh">${escapeHTML(w.chinese)}</div>
-          <div class="db-word-meta"><span>${escapeHTML(w.createdAt||'—')}</span><span>答錯 ${Number(w.wrongCount)||0}次</span>${(Number(w.frequencyWeight)||1)>1?`<span>加權${Number(w.frequencyWeight)}x</span>`:''}</div>
+          <div class="db-word-meta"><span>${({manual:'手動',csv:'CSV',daily:'每日閱讀',ai:'AI',dict:'字典'})[w.source]||'舊資料'}</span><span>${escapeHTML(w.createdAt||'—')}</span><span>答錯 ${Number(w.wrongCount)||0} 次${w.attempts?" · 近期錯誤率 "+Math.round(w.misses/w.attempts*100)+"%":""}</span>${(Number(w.frequencyWeight)||1)>1?`<span>加權${Number(w.frequencyWeight)}x</span>`:''}</div>
         </div>
         <div class="db-word-actions">
           <button class="db-tts-btn" data-tts="${escapeAttr(w.english)}" title="播放發音"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
           ${(!dm&&!acm)?`<button class="db-word-edit-btn" data-edit="${escapeAttr(w.id)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`:''}
         </div>
       </div>`;
-    }).join('') + (words.length < allWords.length ? `<button class="db-load-more" id="db-load-more">載入更多（已顯示 ${words.length} / ${allWords.length}）</button>` : '');
-    listEl.querySelector('#db-load-more')?.addEventListener('click',()=>{this.visibleCount+=this.pageSize;this._refreshWordList(container);});
-    // Re-bind TTS and edit buttons on the refreshed list
-    listEl.querySelectorAll('.db-tts-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        TTS.speakWhenReady(btn.dataset.tts, 0.82);
-        btn.classList.add('tts-playing');
-        setTimeout(() => btn.classList.remove('tts-playing'), 1200);
-      });
-    });
-    listEl.querySelectorAll('.db-word-edit-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const w = DB.getWords().find(x => x.id === btn.dataset.edit);
-        if (w) this.showEditModal(w, container);
-      });
-    });
-    listEl.querySelectorAll('.db-word-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const id = card.dataset.id;
-        if (this.deleteMode) {
-          this.selectedIds[this.selectedIds.has(id)?'delete':'add'](id);
-          card.querySelector('.db-checkbox')?.classList.toggle('checked', this.selectedIds.has(id));
-          const confBtn = container.querySelector('#delete-toggle-btn');
-          if (confBtn) confBtn.textContent = this.selectedIds.size > 0 ? `確認(${this.selectedIds.size})` : '確認';
-        } else if (this.aiCorrectMode) {
-          this.aiCorrectIds[this.aiCorrectIds.has(id)?'delete':'add'](id);
-          const cb = card.querySelector('.db-checkbox');
-          if (cb) { cb.classList.toggle('checked', this.aiCorrectIds.has(id)); cb.classList.toggle('ai-check', this.aiCorrectIds.has(id)); }
-        }
-      });
-    });
+    }).join('');
+    listEl.insertAdjacentHTML('beforeend',html+(this.visibleCount<count?`<button class="db-load-more" id="db-load-more">載入更多（${this.visibleCount} / ${count}）</button>`:''));
+    listEl.onclick=event=>{
+      const target=event.target;
+      if(target.closest('#db-load-more')){
+        const start=this.visibleCount;this.visibleCount+=this.pageSize;this._refreshWordList(container,start);return;
+      }
+      const audio=target.closest('[data-tts]');
+      if(audio){TTS.speakWhenReady(audio.dataset.tts,0.82);audio.classList.add('tts-playing');setTimeout(()=>audio.classList.remove('tts-playing'),1200);return;}
+      const card=target.closest('.db-word-card');if(!card)return;
+      const id=card.dataset.id;
+      if(target.closest('[data-edit]')){
+        const word=DB.getWords().find(w=>String(w.id)===id);
+        if(word)this.showEditModal(word,container);return;
+      }
+      if(!dm&&!acm)return;
+      const ids=dm?sel:acs;ids[ids.has(id)?'delete':'add'](id);
+      const box=card.querySelector('.db-checkbox');
+      box.classList.toggle('checked',ids.has(id));box.classList.toggle('ai-check',acm&&ids.has(id));
+      const control=container.querySelector(dm?'#delete-toggle-btn':'#ai-correct-run-btn');
+      control.textContent=(dm?'確認':'執行 AI 更正')+(ids.size?' ('+ids.size+')':'');
+    };
   },
 
   async renderList(container) {
-    const rawWords = DB.getWords();
-    const allWords = this._sortWords(rawWords);
-    const words = allWords.slice(0,this.visibleCount);
+    const total=DB.wordCount();
+    const lookupOpen=container.querySelector('.lookup-card')?.open??this.lookupOpen;
+    const top=container.querySelector('.db-list-scroll')?.scrollTop??this.innerTop;
+    const outer=container.parentElement?.scrollTop||0;
+    const token=this.renderToken=Symbol();
     const dm = this.deleteMode; const sel = this.selectedIds;
     const acm = this.aiCorrectMode; const acs = this.aiCorrectIds;
-    const ecdictMeta = await ECDICT.getMeta();
-    if(!container.isConnected)return;
+    const ecdictMeta = await (this.metaPromise??=ECDICT.getMeta());
+    if(!container.isConnected||token!==this.renderToken)return;
     const ecdictLoaded = ecdictMeta && ecdictMeta.count > 0;
     container.innerHTML = `
       <div class="section-header">
         <h1 class="section-title">資料庫</h1>
-        <span class="word-count-badge">${allWords.length} 個單字</span>
+        <span class="word-count-badge">${total} 個單字</span>
       </div>
-      <div class="lookup-card">
+      <details class="lookup-card">
         <!-- Card header -->
-        <div class="lookup-card-header">
+        <summary class="lookup-card-header">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;flex-shrink:0"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          <span>單字查詢</span>
-        </div>
+          <span>查詢及新增單字 · AI / ECDICT</span>
+        </summary>
         <!-- Segmented tab control -->
         <div class="lookup-seg-wrap">
           <div class="lookup-seg">
@@ -2083,14 +2113,14 @@ Views.database = {
             : `<div class="ecdict-intro"><p>使用 Gemini AI 查詢單字，包含所有詞性與中文釋義。<br>請先在設定頁填入 Gemini API Key。</p><button class="btn-ecdict-load" id="ai-goto-settings-btn">前往設定</button></div>`}
         </div>
         <input type="file" id="ecdict-file-input" accept=".csv" style="display:none">
-      </div>
+      </details>
 
       <div class="db-toolbar">
         <button class="btn-icon btn-add" id="add-word-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>新增</button>
         <button class="btn-icon btn-export" id="export-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="20" height="20" rx="2" fill="#5b8dd9" stroke="#3a6bc4"/><rect x="6" y="2" width="12" height="8" rx="1" fill="#a8c4f0" stroke="#3a6bc4" stroke-width="1.5"/><rect x="9" y="3.5" width="4" height="5" rx="0.5" fill="#3a6bc4" stroke="none"/><rect x="4" y="13" width="16" height="7" rx="1" fill="#d6e8ff" stroke="#3a6bc4" stroke-width="1.5"/></svg>匯出</button>
         <button class="btn-icon btn-import" id="import-btn"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 7C2 5.9 2.9 5 4 5H10L12 7H20C21.1 7 22 7.9 22 9V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V7Z" fill="#f5a623" stroke="#d4891a" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 10H22V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V10Z" fill="#ffc84a" stroke="#d4891a" stroke-width="1.5" stroke-linejoin="round"/></svg>匯入</button>
-        <button class="btn-icon ${dm?'btn-delete-confirm':'btn-delete-toggle'}" id="delete-toggle-btn"${words.length===0?' disabled style="opacity:0.4;cursor:not-allowed"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>${dm?(sel.size>0?`確認(${sel.size})`:'確認'):'刪除'}</button>
-        <button class="btn-icon ${acm?'btn-ai-correct-active':'btn-ai-correct'}" id="ai-correct-btn"${!DB.getApiKey()||words.length===0?' disabled style="opacity:0.4;cursor:not-allowed"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 9.5-9.5z"/></svg>${acm?'取消更正':'AI 更正'}</button>
+        <button class="btn-icon ${dm?'btn-delete-confirm':'btn-delete-toggle'}" id="delete-toggle-btn"${total===0?' disabled style="opacity:0.4;cursor:not-allowed"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>${dm?(sel.size>0?`確認(${sel.size})`:'確認'):'刪除'}</button>
+        <button class="btn-icon ${acm?'btn-ai-correct-active':'btn-ai-correct'}" id="ai-correct-btn"${!DB.getApiKey()||total===0?' disabled style="opacity:0.4;cursor:not-allowed"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 9.5-9.5z"/></svg>${acm?'取消更正':'AI 更正'}</button>
         ${acm?`<button class="btn-icon btn-ai-correct-run" id="ai-correct-run-btn" style="background:var(--primary);color:#fff">${acs.size>0?`執行 AI 更正 (${acs.size})`:'執行 AI 更正'}</button>`:''}
       </div>
       <input type="file" id="csv-file-input" accept=".csv" style="display:none">
@@ -2111,39 +2141,36 @@ Views.database = {
         </button>
       </div>
       ${dm ? `<button id="db-back-to-top" class="db-back-to-top" title="回到頂部"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"/></svg></button>` : ''}
-      <div class="db-list-scroll"><div class="db-list" id="db-list">
-        ${words.length === 0
-          ? `<div class="db-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:block;margin:auto"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><div class="db-empty-title">資料庫是空的</div><div class="db-empty-sub">點選「新增」或從 ECDICT 搜尋加入單字</div></div>`
-          : words.map(w => {
-              const boosted = DB.isBoosted(w.id);
-              return `<div class="db-word-card ${dm?'delete-mode':acm?'ai-correct-mode':''}" data-id="${escapeAttr(w.id)}">
-                <div class="db-checkbox ${dm&&sel.has(w.id)?'checked':acm&&acs.has(w.id)?'checked ai-check':''}" data-id="${escapeAttr(w.id)}"></div>
-                <div class="db-word-main">
-                  <div class="db-word-en">${escapeHTML(w.english)}${w.partOfSpeech ? `<span class="db-word-pos">${escapeHTML(w.partOfSpeech)}</span>` : ''}${boosted?'<span class="boost-badge">⚡</span>':''}</div>
-                  ${w.phonetic?`<div class="db-word-phonetic">/${escapeHTML(w.phonetic)}/</div>`:''}
-                  <div class="db-word-zh">${escapeHTML(w.chinese)}</div>
-                  <div class="db-word-meta"><span>${escapeHTML(w.createdAt||'—')}</span><span>答錯 ${Number(w.wrongCount)||0}次</span>${(Number(w.frequencyWeight)||1)>1?`<span>加權${Number(w.frequencyWeight)}x</span>`:''}</div>
-                </div>
-                <div class="db-word-actions">
-                  <button class="db-tts-btn" data-tts="${escapeAttr(w.english)}" title="播放發音"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
-                  ${(!dm&&!acm)?`<button class="db-word-edit-btn" data-edit="${escapeAttr(w.id)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>`:''}
-                </div>
-              </div>`;
-            }).join('')}
-        ${words.length < allWords.length ? `<button class="db-load-more" id="db-load-more">載入更多（已顯示 ${words.length} / ${allWords.length}）</button>` : ''}
-      </div></div>
-      <div style="height:20px"></div>
+      <div class="vocab-search">
+        <input type="search" id="word-search" aria-label="搜尋單字庫" placeholder="搜尋單字庫 · 英文或中文" value="${escapeAttr(this.query)}">
+        <select id="word-filter" aria-label="篩選單字庫">
+          <option value="">全部單字</option><option value="recent">最近新增 30 筆</option>
+          <option value="new">無練習紀錄</option><option value="hard">錯誤率 ≥ 30%</option><option value="daily">閱讀收藏</option>
+        </select>
+      </div>
+      <div class="db-list-scroll"><div class="db-list" id="db-list"></div></div>
     `;
-    container.querySelector('#db-load-more')?.addEventListener('click',()=>{this.visibleCount+=this.pageSize;this._refreshWordList(container);});
-    // TTS buttons in word list
-    container.querySelectorAll('.db-tts-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        TTS.speakWhenReady(btn.dataset.tts, 0.82);
-        btn.classList.add('tts-playing');
-        setTimeout(() => btn.classList.remove('tts-playing'), 1200);
-      });
-    });
+    const lookup=container.querySelector('.lookup-card');
+    lookup.open=!!lookupOpen;
+    lookup.ontoggle=()=>this.lookupOpen=lookup.open;
+    const search=container.querySelector('#word-search'),filter=container.querySelector('#word-filter');
+    filter.value=this.filter;
+    const refresh=()=>{
+      this.query=search.value;this.filter=filter.value;this.visibleCount=this.pageSize;
+      if(this.filter==='recent'){
+        this.sortMode='createdAt';
+        container.querySelectorAll('[data-sort]').forEach(b=>b.classList.toggle('active',b.dataset.sort===this.sortMode));
+      }
+      this._refreshWordList(container);
+      container.querySelector('.db-list-scroll').scrollTop=0;
+    };
+    let raf;
+    search.oninput=()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(()=>{if(search.isConnected)refresh();});};
+    filter.onchange=refresh;
+    this._refreshWordList(container);
+    container.querySelector('.db-list-scroll').scrollTop=top;
+    if(outer)container.parentElement.scrollTop=outer;
+    else if(this.innerTop!==undefined && Router.currentView==='database')container.parentElement.scrollTop=Router.scrollPositions.get('database')||0;
     // ── Tab switching ──
     document.querySelectorAll('.lookup-seg-btn').forEach(tab => {
       tab.addEventListener('click', () => {
@@ -2164,7 +2191,7 @@ Views.database = {
     const aiSearchBtn = document.getElementById('ai-search-btn');
     const aiResults   = document.getElementById('ai-results');
 
-    const existingWordsSet = () => new Set(DB.getWords().map(w => w.english.toLowerCase()));
+
 
     const renderAIResults = (entries) => {
       if (!aiResults) return;
@@ -2172,9 +2199,9 @@ Views.database = {
         aiResults.innerHTML = '<div class="ecdict-no-result">查無結果，請確認單字拼寫</div>';
         return;
       }
-      const existing = existingWordsSet();
+
       aiResults.innerHTML = entries.map((e, idx) => {
-        const alreadyIn = existing.has((e.english||'').toLowerCase());
+        const alreadyIn = DB.hasWord((e.english||'').toLowerCase());
         return `<div class="ai-result-card" data-idx="${idx}">
           <div class="ai-result-top">
             <span class="ai-result-word">${escapeHTML(e.english)}</span>
@@ -2197,7 +2224,7 @@ Views.database = {
             english:      entry.english,
             partOfSpeech: entry.pos || '',
             chinese:      entry.chinese || '',
-            phonetic:     entry.phonetic || ''
+            source:'ai', phonetic: entry.phonetic || ''
           });
           btn.textContent = '✓ 已在詞庫';
           btn.classList.add('added');
@@ -2271,7 +2298,7 @@ Views.database = {
           if (progressFill) progressFill.style.width = pct+'%';
           if (progressText) progressText.textContent = `已處理 ${loaded.toLocaleString()} / ${total.toLocaleString()} 筆...`;
         });
-        showToast(`✓ ECDICT 已載入 ${count.toLocaleString()} 個單字`, 3000);
+        this.metaPromise=null;showToast(`✓ ECDICT 已載入 ${count.toLocaleString()} 個單字`, 3000);
         this.renderList(container);
       } catch(err) {
       if (err?.message === 'REQUEST_CANCELLED') return; console.error(err); showToast('載入失敗，請確認檔案格式'); if(progressEl) progressEl.style.display='none'; }
@@ -2300,12 +2327,12 @@ Views.database = {
         const results = await ECDICT.search(q, 15);
         if (!ecdictResults?.isConnected || ecdictSearchInput.value.trim()!==q) return;
         if (!results.length) { ecdictResults.innerHTML=`<div class="ecdict-no-result">查無結果</div>`; return; }
-        const existingWords = new Set(DB.getWords().map(w => w.english));
+
         ecdictResults.innerHTML = results.map(r => `
           <div class="ecdict-result-item" data-word="${escapeAttr(r.word)}" data-pos="${escapeAttr(r.pos)}" data-zh="${encodeURIComponent(r.chinese||'')}" data-phonetic="${escapeAttr(r.phonetic||'')}">
-            <div class="ecdict-result-word">${escapeHTML(r.word)}${r.phonetic?`<span class="ecdict-result-phonetic">/${escapeHTML(r.phonetic)}/</span>`:''}</div>
+            <div class="ecdict-result-word">${escapeHTML(r.word)}${r.phonetic?`<span class="ecdict-result-phonetic">/${ipa(r.phonetic)}/</span>`:''}</div>
             <div class="ecdict-result-zh">${escapeHTML(r.chinese)}</div>
-            ${existingWords.has(r.word)?`<button class="ecdict-add-btn added" disabled>✓ 已在詞庫</button>`:`<button class="ecdict-add-btn" data-add="${escapeAttr(r.word)}">＋ 加入詞庫</button>`}
+            ${DB.hasWord(r.word)?`<button class="ecdict-add-btn added" disabled>✓ 已在詞庫</button>`:`<button class="ecdict-add-btn" data-add="${escapeAttr(r.word)}">＋ 加入詞庫</button>`}
           </div>`).join('');
         const POS_OPTIONS = [
           { code:'n.',     label:'n.     名詞' },
@@ -2350,7 +2377,7 @@ Views.database = {
           picker.querySelectorAll('.ecdict-pos-chip').forEach(chip => {
             chip.addEventListener('click', () => {
               const chosenPos = chip.dataset.pos;
-              DB.addWord({ english: item.dataset.word, partOfSpeech: chosenPos, chinese: decodeURIComponent(item.dataset.zh), phonetic: item.dataset.phonetic });
+              DB.addWord({ source:"dict",english: item.dataset.word, partOfSpeech: chosenPos, chinese: decodeURIComponent(item.dataset.zh), phonetic: item.dataset.phonetic });
               // Update button to "已在詞庫"
               picker.remove();
               btn.style.display = '';
@@ -2379,13 +2406,14 @@ Views.database = {
     container.querySelectorAll('.db-sort-chip').forEach(btn => btn.addEventListener('click', () => {
       this.sortMode = btn.dataset.sort;
       this.visibleCount = this.pageSize;
+      if(this.filter==='recent')this.filter='';
       AppStorage.setItem('dbSortMode', this.sortMode);
       this.renderList(container);
     }));
     // Toolbar events
     document.getElementById('add-word-btn')?.addEventListener('click', () => this.showAddModal(container));
     document.getElementById('export-btn')?.addEventListener('click', () => {
-      if (!words.length) { showToast('資料庫是空的'); return; }
+      if (!DB.wordCount()) { showToast('資料庫是空的'); return; }
       const blob = new Blob(['\uFEFF'+DB.exportCSV()], {type:'text/csv;charset=utf-8;'});
       const url = URL.createObjectURL(blob); const a = document.createElement('a');
       a.href=url; a.download=`vocab_${todayStr().replace(/\//g,'-')}.csv`; a.click(); URL.revokeObjectURL(url);
@@ -2403,7 +2431,7 @@ Views.database = {
       };
       reader.readAsText(file, 'UTF-8');
     });
-    const svgTrash = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
+
     document.getElementById('delete-toggle-btn')?.addEventListener('click', () => {
       if (dm && sel.size > 0) this.confirmDelete(container);
       else if (dm) { this.deleteMode=false; this.selectedIds.clear(); this.renderList(container); }
@@ -2418,26 +2446,6 @@ Views.database = {
       if (this.aiCorrectIds.size === 0) { showToast('請先勾選要更正的單字'); return; }
       this.runAiCorrect(container);
     });
-    container.querySelectorAll('.db-checkbox').forEach(cb => cb.addEventListener('click', () => {
-      const id = cb.dataset.id;
-      if (this.deleteMode) {
-        this.selectedIds.has(id) ? this.selectedIds.delete(id) : this.selectedIds.add(id);
-        cb.classList.toggle('checked', this.selectedIds.has(id));
-        cb.classList.remove('ai-check');
-        const btn = document.getElementById('delete-toggle-btn');
-        if (btn) btn.innerHTML = svgTrash + (this.selectedIds.size > 0 ? `確認(${this.selectedIds.size})` : '確認');
-      } else if (this.aiCorrectMode) {
-        this.aiCorrectIds.has(id) ? this.aiCorrectIds.delete(id) : this.aiCorrectIds.add(id);
-        cb.classList.toggle('checked', this.aiCorrectIds.has(id));
-        cb.classList.toggle('ai-check', this.aiCorrectIds.has(id));
-        const btn = document.getElementById('ai-correct-run-btn');
-        if (btn) btn.textContent = this.aiCorrectIds.size > 0 ? `執行 AI 更正 (${this.aiCorrectIds.size})` : '執行 AI 更正';
-      }
-    }));
-    container.querySelectorAll('[data-edit]').forEach(btn => btn.addEventListener('click', () => {
-      const word = DB.getWords().find(w => w.id === btn.dataset.edit);
-      if (word) this.showEditModal(word, container);
-    }));
   },
   async runAiCorrect(container) {
     const ids = [...this.aiCorrectIds];
@@ -2597,7 +2605,7 @@ Views.database = {
       const weight=parseInt(document.getElementById('edit-weight').value);
       if (!en||!zh) { showToast('請填入英文和中文'); return; }
       DB.updateWord(word.id,{english:en.toLowerCase(),partOfSpeech:pos,chinese:zh,phonetic,frequencyWeight:weight});
-      Modal.hide(); showToast('✓ 已儲存'); this.renderList(container);
+      Modal.hide(); showToast('✓ 已儲存'); this._refreshWordList(container);
     });
   }
 };
@@ -3189,7 +3197,7 @@ Views.stats = {
         <select class="stats-mode-select" id="stats-mode-select">
           <option value="quiz" ${this.mode==="quiz"?"selected":""}>📝 單字練習</option>
           <option value="essay" ${this.mode==="essay"?"selected":""}>✍️ 文章撰寫</option>
-          <option value="reading" ${this.mode==="reading"?"selected":""}>📖 文章閱讀測驗</option>
+          <option value="reading" ${this.mode==="reading"?"selected":""}>📖 文章閱讀</option>
           <option value="aiask" ${this.mode==="aiask"?"selected":""}>💬 AI 詢問</option>
         </select>
       </div>
@@ -3284,7 +3292,7 @@ Views.stats = {
         <select class="stats-mode-select" id="stats-mode-select">
           <option value="quiz">📝 單字練習</option>
           <option value="essay" selected>✍️ 文章撰寫</option>
-          <option value="reading">📖 文章閱讀測驗</option>
+          <option value="reading">📖 文章閱讀</option>
           <option value="aiask">💬 AI 詢問</option>
         </select>
       </div>
@@ -3432,7 +3440,7 @@ Views.stats = {
         <select class="stats-mode-select" id="stats-mode-select">
           <option value="quiz">📝 單字練習</option>
           <option value="essay">✍️ 文章撰寫</option>
-          <option value="reading">📖 文章閱讀測驗</option>
+          <option value="reading">📖 文章閱讀</option>
           <option value="aiask" selected>💬 AI 詢問</option>
         </select>
       </div>`;
@@ -3553,7 +3561,7 @@ Views.stats = {
 
 
   renderReadingStats(container) {
-    const history = DB.getReadingQuizHistory();
+    const history = DB.readingSessions();
     const flatSessions = [];
     history.forEach(h => (h.sessions || []).forEach((session, si) => flatSessions.push({ date: h.date, s: session, si })));
     flatSessions.sort((a, b) => (b.s.ts || 0) - (a.s.ts || 0) || b.date.localeCompare(a.date));
@@ -3566,11 +3574,11 @@ Views.stats = {
         <select class="stats-mode-select" id="stats-mode-select">
           <option value="quiz">📝 單字練習</option>
           <option value="essay">✍️ 文章撰寫</option>
-          <option value="reading" selected>📖 文章閱讀測驗</option>
+          <option value="reading" selected>📖 文章閱讀</option>
           <option value="aiask">💬 AI 詢問</option>
         </select>
       </div>
-      <section class="daily-reader"></section>
+      <details class="archive-panel"><summary>每日新知 · 閱讀記錄</summary><section class="daily-reader"></section></details>
       <div class="reading-stats-summary">
         <div><strong>${total}</strong><span>測驗次數</span></div>
         <div><strong>${avg}</strong><span>平均分數</span></div>
@@ -3603,7 +3611,8 @@ Views.stats = {
       <div style="height:20px"></div>
     `;
 
-    attachDaily(container.querySelector('.daily-reader'),{DB,AppStorage,Gemini,escapeHTML},'log');
+    const panel=container.querySelector('.archive-panel');
+    panel.ontoggle=()=>{const root=panel.querySelector('.daily-reader');if(panel.open)attachDaily(root,readingDeps(),'log');else {root.dispose?.();root.replaceChildren();}};
     document.getElementById('stats-mode-select')?.addEventListener('change', (e) => {
       this.mode = e.target.value;
       if (this.mode === 'quiz') this.renderStats(container);
@@ -3798,17 +3807,9 @@ Views.settings = {
     const svgUp = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px;height:14px"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>';
     const svgDn = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px;height:14px"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>';
 
-    const importedSentences = DB.getImportedSentences();
-    const aiSentences       = DB.getSentenceLog();
-    const totalSentences    = DB.getCombinedSentenceLog().length;
-    const totalWords        = DB.getWords().length;
-    const totalStats        = DB.getHistory().length;
-    const readingHistoryAll = DB.getReadingQuizHistory();
-    const totalReading      = readingHistoryAll.reduce((s,h) => s + (h.sessions||[]).length, 0);
-    const readingAvg        = totalReading ? Math.round(readingHistoryAll.reduce((sum,h) => sum + (h.sessions||[]).reduce((ss,x)=>ss+(Number(x.score)||0),0),0) / totalReading) : 0;
-    const essayHistoryAll   = DB.getEssayHistory();
-    const totalEssay        = essayHistoryAll.reduce((s,h) => s + (h.sessions||[]).length, 0);
-    const totalAiAsk        = DB.getAiAskHistory().length;
+    if(!container.isConnected)return;
+    const scroll=container.parentElement.scrollTop;
+    const drafts=[...container.querySelectorAll('input[id]:not([type=file]):not([type=checkbox])')].filter(el=>el.value!==el.defaultValue).map(el=>[el.id,el.value]);
     const studyDays         = StudyStreak.getDays();
     const streakSummary     = StudyStreak.getSummary();
     const streakSyncState   = StudyStreak.getSyncState();
@@ -3887,27 +3888,27 @@ Views.settings = {
           <div class="one-click-summary-grid one-click-summary-grid-compact">
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-              <div class="oc-stat-num">${totalWords}</div><div class="oc-stat-label">單字</div>
+              <div class="oc-stat-num"><span data-stat="totalWords">…</span></div><div class="oc-stat-label">單字</div>
             </div>
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-              <div class="oc-stat-num">${totalSentences}</div><div class="oc-stat-label">例句</div>
+              <div class="oc-stat-num"><span data-stat="totalSentences">…</span></div><div class="oc-stat-label">例句</div>
             </div>
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-              <div class="oc-stat-num">${totalStats}</div><div class="oc-stat-label">統計</div>
+              <div class="oc-stat-num"><span data-stat="totalStats">…</span></div><div class="oc-stat-label">統計</div>
             </div>
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 4h20v14H6l-4 4V4z"/><path d="M7 9h10"/><path d="M7 13h6"/></svg>
-              <div class="oc-stat-num">${totalReading}</div><div class="oc-stat-label">閱讀測驗</div>
+              <div class="oc-stat-num"><span data-stat="totalReading">…</span></div><div class="oc-stat-label">閱讀測驗</div>
             </div>
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 9.5-9.5z"/></svg>
-              <div class="oc-stat-num">${totalEssay}</div><div class="oc-stat-label">文章</div>
+              <div class="oc-stat-num"><span data-stat="totalEssay">…</span></div><div class="oc-stat-label">文章</div>
             </div>
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-              <div class="oc-stat-num">${totalAiAsk}</div><div class="oc-stat-label">AI 詢問</div>
+              <div class="oc-stat-num"><span data-stat="totalAiAsk">…</span></div><div class="oc-stat-label">AI 詢問</div>
             </div>
             <div class="oc-stat-cell">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2s1 4-2 6c-2 1-3-1-3-1s-4 4-2 9a6 6 0 0 0 12 0c1-4-2-7-5-8 1-2 0-4 0-6z"/></svg>
@@ -3939,12 +3940,12 @@ Views.settings = {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
               單字資料庫
             </span>
-            <span class="settings-collapse-count">${totalWords} 個</span>
+            <span class="settings-collapse-count"><span data-stat="totalWords">…</span> 個</span>
             <span class="settings-collapse-chevron">⌄</span>
           </summary>
           <div class="settings-card settings-collapse-body">
             <div class="settings-stat-row">
-              <div class="settings-stat-num">${totalWords}</div>
+              <div class="settings-stat-num"><span data-stat="totalWords">…</span></div>
               <div class="settings-stat-label">個單字</div>
             </div>
             <div class="settings-btn-row">
@@ -3964,21 +3965,21 @@ Views.settings = {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               每日例句
             </span>
-            <span class="settings-collapse-count">${totalSentences} 筆</span>
+            <span class="settings-collapse-count"><span data-stat="totalSentences">…</span> 筆</span>
             <span class="settings-collapse-chevron">⌄</span>
           </summary>
           <div class="settings-card settings-collapse-body">
             <div class="sentence-stats-row">
               <div class="sentence-stat-box">
-                <div class="sentence-stat-num">${aiSentences.length}</div>
+                <div class="sentence-stat-num"><span data-stat="aiCount">…</span></div>
                 <div class="sentence-stat-label">AI 生成</div>
               </div>
               <div class="sentence-stat-box">
-                <div class="sentence-stat-num" style="color:#3366cc">${importedSentences.length}</div>
+                <div class="sentence-stat-num" style="color:#3366cc"><span data-stat="importedCount">…</span></div>
                 <div class="sentence-stat-label">CSV 匯入</div>
               </div>
               <div class="sentence-stat-box">
-                <div class="sentence-stat-num" style="color:#e67e00">${totalSentences}</div>
+                <div class="sentence-stat-num" style="color:#e67e00"><span data-stat="totalSentences">…</span></div>
                 <div class="sentence-stat-label">合計（去重）</div>
               </div>
             </div>
@@ -3999,12 +4000,12 @@ Views.settings = {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
               練習統計
             </span>
-            <span class="settings-collapse-count">${totalStats} 筆</span>
+            <span class="settings-collapse-count"><span data-stat="totalStats">…</span> 筆</span>
             <span class="settings-collapse-chevron">⌄</span>
           </summary>
           <div class="settings-card settings-collapse-body">
             <div class="settings-stat-row">
-              <div class="settings-stat-num">${totalStats}</div>
+              <div class="settings-stat-num"><span data-stat="totalStats">…</span></div>
               <div class="settings-stat-label">筆練習記錄</div>
             </div>
             <div class="settings-btn-row">
@@ -4057,17 +4058,17 @@ Views.settings = {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 4h20v14H6l-4 4V4z"/><path d="M7 9h10"/><path d="M7 13h6"/></svg>
               文章閱讀測驗
             </span>
-            <span class="settings-collapse-count">${totalReading} 次</span>
+            <span class="settings-collapse-count"><span data-stat="totalReading">…</span> 次</span>
             <span class="settings-collapse-chevron">⌄</span>
           </summary>
           <div class="settings-card settings-collapse-body">
             <div class="sentence-stats-row">
               <div class="sentence-stat-box">
-                <div class="sentence-stat-num">${totalReading}</div>
+                <div class="sentence-stat-num"><span data-stat="totalReading">…</span></div>
                 <div class="sentence-stat-label">測驗次數</div>
               </div>
               <div class="sentence-stat-box">
-                <div class="sentence-stat-num" style="color:#e67e00">${readingAvg}</div>
+                <div class="sentence-stat-num" style="color:#e67e00"><span data-stat="readingAvg">…</span></div>
                 <div class="sentence-stat-label">平均分數</div>
               </div>
             </div>
@@ -4088,12 +4089,12 @@ Views.settings = {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 9.5-9.5z"/></svg>
               文章撰寫
             </span>
-            <span class="settings-collapse-count">${totalEssay} 篇</span>
+            <span class="settings-collapse-count"><span data-stat="totalEssay">…</span> 篇</span>
             <span class="settings-collapse-chevron">⌄</span>
           </summary>
           <div class="settings-card settings-collapse-body">
             <div class="settings-stat-row">
-              <div class="settings-stat-num">${totalEssay}</div>
+              <div class="settings-stat-num"><span data-stat="totalEssay">…</span></div>
               <div class="settings-stat-label">篇練習記錄</div>
             </div>
             <div class="settings-btn-row">
@@ -4113,12 +4114,12 @@ Views.settings = {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
               AI 詢問
             </span>
-            <span class="settings-collapse-count">${totalAiAsk} 筆</span>
+            <span class="settings-collapse-count"><span data-stat="totalAiAsk">…</span> 筆</span>
             <span class="settings-collapse-chevron">⌄</span>
           </summary>
           <div class="settings-card settings-collapse-body">
             <div class="settings-stat-row">
-              <div class="settings-stat-num">${totalAiAsk}</div>
+              <div class="settings-stat-num"><span data-stat="totalAiAsk">…</span></div>
               <div class="settings-stat-label">筆詢問記錄</div>
             </div>
             <div class="settings-btn-row">
@@ -4152,6 +4153,18 @@ Views.settings = {
           <div class="settings-tip" style="margin-top:10px;margin-bottom:0">需在 Google Cloud Console 建立 OAuth 2.0 用戶端 ID（類型：網頁應用程式），並將本站網址加入授權來源。資料夾 ID 可從 Drive 資料夾網址中取得（/folders/ 後面的部分）。</div>
         </div>
 
+        <div class="settings-section-label">練習偏好</div>
+        <div class="settings-card preference-fields">
+          <label>預設題數<select data-pref="practiceCount">${[5,10,15,20,25,30].map(n=>`<option value="${n}">${n} 題</option>`).join('')}</select></label>
+          <label>發音延遲<select data-pref="ttsDelay">${[0,300,600,1000,2000].map(n=>`<option value="${n}">${n?n/1000+' 秒':'立即'}</option>`).join('')}</select></label>
+        </div>
+        <div class="settings-section-label">閱讀偏好</div>
+        <div class="settings-card preference-fields">
+          <label>文章字級<select data-pref="readingSize"><option>17</option><option>19</option><option>21</option></select></label>
+          <label>AI 文章難度<select data-pref="readingLevel"><option>B1</option><option>B2</option></select></label>
+          <label>優先來源<select data-pref="readingFeed"><option value="auto">研究新知優先</option><option value="observations">自然觀測</option></select></label>
+          <p class="settings-tip">文章難度與來源從下次產生新文章時套用。研究新知需設定 Gemini 金鑰。</p>
+        </div>
         <!-- 7. Gemini API 金鑰設定 -->
         <div class="settings-section-label" style="margin-top:16px">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
@@ -4170,7 +4183,7 @@ Views.settings = {
           </div>
           <div class="settings-btn-row">
             <button class="btn-primary" id="save-key-btn" style="flex:1">儲存</button>
-            ${hasKey?'<button class="btn-secondary" id="clear-key-btn" style="flex:1">清除</button>':''}
+            <button class="btn-secondary" id="clear-key-btn" style="flex:1" ${hasKey?"":"hidden"}>清除</button>
           </div>
           <div class="model-dropdown-row">
             <label class="model-dropdown-label">AI 模型</label>
@@ -4266,6 +4279,25 @@ Views.settings = {
     });
 
     groupSettings(container,AppStorage);
+    const prefs={practiceCount:Views.practice.state.selectedCount,ttsDelay:DB.getTtsDelay(),readingSize:19,readingLevel:'B1',readingFeed:'auto'};
+    for(const el of container.querySelectorAll('[data-pref]')){
+      const key=el.dataset.pref;
+      el.value=key==='ttsDelay'?String(DB.getTtsDelay()):AppStorage.getItem(key)||String(prefs[key]);
+      el.onchange=()=>{
+        if(key==='ttsDelay')DB.saveTtsDelay(Number(el.value));
+        else AppStorage.setItem(key,el.value);
+        if(key==='practiceCount')Views.practice.state.selectedCount=Number(el.value);
+      };
+    }
+    for(const [id,value] of drafts){const el=container.querySelector('#'+id);if(el)el.value=value;}
+    const dataSection=container.querySelector('#settings-data');
+    const counts=()=>{
+      if(!dataSection.open)return;
+      const summary=DB.summary();
+      dataSection.querySelectorAll('[data-stat]').forEach(el=>el.textContent=summary[el.dataset.stat]);
+    };
+    dataSection.addEventListener('toggle',counts);counts();
+    if(scroll)container.parentElement.scrollTop=scroll;
     decorateControls(container);
     // ── 每日 Web Push 提醒 ──
     const reminderStatusEl = document.getElementById('reminder-status');
@@ -4277,6 +4309,11 @@ Views.settings = {
       reminderStatusEl?.classList.toggle('has-error', state === 'error');
     };
 
+    const updateReminder=enabled=>{
+      container.querySelector('#test-reminder-btn').disabled=!enabled;
+      container.querySelector('#disable-reminder-btn').disabled=!enabled;
+      container.querySelector('#reminder-next-time').textContent=DailyReminder.getNextReminderLabel();
+    };
     document.getElementById('enable-reminder-btn')?.addEventListener('click', async (event) => {
       const button = event.currentTarget;
       const time = document.getElementById('daily-reminder-time')?.value || '';
@@ -4287,7 +4324,7 @@ Views.settings = {
         const saved = await DailyReminder.enable(time);
         setReminderStatus(`已啟用，每日 ${saved.time} 提醒`, 'enabled');
         showToast(`✓ 每日 ${saved.time} 提醒已啟用`, 3000);
-        this.render(container);
+        updateReminder(true);
       } catch (error) {
       if (error?.message === 'REQUEST_CANCELLED') return;
         const message = reminderErrorMessage(error);
@@ -4327,8 +4364,7 @@ Views.settings = {
       button.textContent = '關閉中…';
       try {
         await DailyReminder.disable();
-        showToast('每日提醒已關閉');
-        this.render(container);
+        showToast('每日提醒已關閉');setReminderStatus('尚未啟用');updateReminder(false);
       } catch (error) {
       if (error?.message === 'REQUEST_CANCELLED') return;
         const message = reminderErrorMessage(error);
@@ -4387,12 +4423,19 @@ Views.settings = {
 
     // ── 1. API Key ──
     const input = document.getElementById('api-key-input');
+    const displayKey=key=>{
+      input.value=input.defaultValue=key;input.type='password';
+      const dot=container.querySelector('.key-status-dot');
+      dot.className='key-status-dot '+(key?'saved':'unsaved');
+      dot.nextElementSibling.textContent=key?'已儲存 Gemini Key':'尚未設定 Gemini Key';
+      container.querySelector('#clear-key-btn').hidden=!key;
+    };
     document.getElementById('toggle-vis').addEventListener('click', () => { input.type = input.type==='password'?'text':'password'; });
     document.getElementById('save-key-btn').addEventListener('click', () => {
       const key = input.value.trim(); if (!key) { showToast('請輸入 API Key'); return; }
-      DB.saveApiKey(key); showToast('✓ API Key 已儲存'); this.render(container);
+      DB.saveApiKey(key); showToast('✓ API Key 已儲存');displayKey(key);
     });
-    document.getElementById('clear-key-btn')?.addEventListener('click', () => { DB.saveApiKey(''); showToast('已清除 API Key'); this.render(container); });
+    document.getElementById('clear-key-btn')?.addEventListener('click', () => { DB.saveApiKey(''); showToast('已清除 API Key');displayKey(''); });
 
     // ── 模型選擇（下拉選單） ──
     document.getElementById('gemini-model-select')?.addEventListener('change', (e) => {
@@ -4409,13 +4452,13 @@ Views.settings = {
 
     // ── 2. 單字庫 ──
     document.getElementById('export-vocab-btn').addEventListener('click', () => {
-      if (!DB.getWords().length) { showToast('資料庫是空的'); return; }
+      if (!DB.wordCount()) { showToast('資料庫是空的'); return; }
       downloadCSV(DB.exportCSV(), `vocab_${dateTag}.csv`);
       showToast('✓ 單字 CSV 已匯出');
     });
     document.getElementById('clear-vocab-btn')?.addEventListener('click', () => {
       confirmClear('清除單字資料庫',
-        `確定要清除全部 ${totalWords} 個單字嗎？此操作無法復原，建議先匯出備份。`,
+        `確定要清除全部 ${DB.summary().totalWords} 個單字嗎？此操作無法復原，建議先匯出備份。`,
         () => { DB.saveWords([]); AppStorage.removeItem('boostedWords'); showToast('已清除單字資料庫'); this.render(container); });
     });
 
@@ -4428,7 +4471,7 @@ Views.settings = {
     });
     document.getElementById('clear-sentences-btn')?.addEventListener('click', () => {
       confirmClear('清除所有例句',
-        `確定要清除全部 ${totalSentences} 筆例句嗎（AI 生成 + CSV 匯入）？此操作無法復原。`,
+        `確定要清除全部 ${DB.summary().totalSentences} 筆例句嗎（AI 生成 + CSV 匯入）？此操作無法復原。`,
         () => { DB.saveSentenceLog([]); DB.saveImportedSentences([]); showToast('已清除所有例句'); this.render(container); });
     });
 
@@ -4440,7 +4483,7 @@ Views.settings = {
     });
     document.getElementById('clear-stats-btn')?.addEventListener('click', () => {
       confirmClear('清除練習統計',
-        `確定要清除全部 ${totalStats} 筆練習記錄嗎？此操作無法復原。`,
+        `確定要清除全部 ${DB.summary().totalStats} 筆練習記錄嗎？此操作無法復原。`,
         () => { DB.saveHistory([]); showToast('已清除練習統計'); this.render(container); });
     });
 
@@ -4452,37 +4495,37 @@ Views.settings = {
     });
     // ── 4a. 文章閱讀測驗 ──
     document.getElementById('export-reading-btn')?.addEventListener('click', () => {
-      if (!readingHistoryAll.length) { showToast('尚無文章閱讀記錄'); return; }
+      if (!DB.getReadingQuizHistory().length) { showToast('尚無文章閱讀記錄'); return; }
       downloadCSV(DB.exportReadingQuizCSV(), `reading_${dateTag}.csv`);
       showToast('✓ 文章閱讀測驗 CSV 已匯出');
     });
     document.getElementById('clear-reading-btn')?.addEventListener('click', () => {
       confirmClear('清除文章閱讀測驗記錄',
-        `確定要清除全部 ${totalReading} 次文章閱讀測驗記錄嗎？此操作無法復原。`,
+        `確定要清除全部 ${DB.summary().totalReading} 次文章閱讀測驗記錄嗎？此操作無法復原。`,
         () => { DB.saveReadingQuizHistory(DB.getReadingQuizHistory().filter(g=>g.dailyArticle).map(g=>({...g,sessions:[]}))); showToast('已清除文章閱讀測驗記錄'); this.render(container); });
     });
 
     // ── 4b. 文章撰寫 ──
     document.getElementById('export-essay-btn')?.addEventListener('click', () => {
-      if (!totalEssay) { showToast('尚無文章記錄'); return; }
+      if (!DB.summary().totalEssay) { showToast('尚無文章記錄'); return; }
       downloadCSV(DB.exportEssayCSV(), `essay_${dateTag}.csv`);
       showToast('✓ 文章 CSV 已匯出');
     });
     document.getElementById('clear-essay-btn')?.addEventListener('click', () => {
       confirmClear('清除文章撰寫記錄',
-        `確定要清除全部 ${totalEssay} 篇文章記錄嗎？此操作無法復原。`,
+        `確定要清除全部 ${DB.summary().totalEssay} 篇文章記錄嗎？此操作無法復原。`,
         () => { DB.saveEssayHistory([]); showToast('已清除文章撰寫記錄'); this.render(container); });
     });
 
     // ── 4c. AI 詢問 ──
     document.getElementById('export-aiask-btn')?.addEventListener('click', () => {
-      if (!totalAiAsk) { showToast('尚無詢問記錄'); return; }
+      if (!DB.summary().totalAiAsk) { showToast('尚無詢問記錄'); return; }
       downloadCSV(DB.exportAiAskCSV(), `aiask_${dateTag}.csv`);
       showToast('✓ AI 詢問 CSV 已匯出');
     });
     document.getElementById('clear-aiask-btn')?.addEventListener('click', () => {
       confirmClear('清除 AI 詢問記錄',
-        `確定要清除全部 ${totalAiAsk} 筆詢問記錄嗎？此操作無法復原。`,
+        `確定要清除全部 ${DB.summary().totalAiAsk} 筆詢問記錄嗎？此操作無法復原。`,
         () => { DB.saveAiAskHistory([]); showToast('已清除 AI 詢問記錄'); this.render(container); });
     });
 
@@ -4565,7 +4608,7 @@ Views.settings = {
       try {
         const result = await Tasks.run('streak-sync', () => GDrive.syncStudyStreak({ interactive: true }), { exclusive: true });
         showToast(`✓ 練習天數已同步，共 ${result.summary.totalDays} 天`, 3000);
-        this.render(container);
+        refreshStudyStreakUI();button.disabled=false;button.textContent='立即同步';
       } catch (error) {
       if (error?.message === 'REQUEST_CANCELLED') return;
         StudyStreak.markPending();
@@ -4887,7 +4930,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const bootstrapGDriveInBackground = async () => {
     if (!navigator.onLine || !DB.getGDriveClientId()) return;
     try {
-      // V7.4.6: page startup must never launch Google OAuth UI. Only reuse an
+      // V7.4.7: page startup must never launch Google OAuth UI. Only reuse an
       // access token that is already valid in this PWA session. If the app was
       // fully closed, authorization waits for an explicit cloud action.
       const restored = GDrive.isSignedIn() || GDrive.tryRestoreFromStorage();
@@ -4900,7 +4943,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           if (syncResult.status === 'restored') {
             showToast('✓ 已自動同步雲端最新備份', 2800);
             if (!Router.quizActive && !Router.essayActive && ['home', 'settings'].includes(Router.currentView)) {
-              Router._doNavigate(Router.currentView);
+              Router._doNavigate(Router.currentView,{refresh:true});
             }
           } else if (syncResult.status === 'conflict') {
             console.warn('[GDrive] Auto-sync conflict detected.', syncResult);

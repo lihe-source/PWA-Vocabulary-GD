@@ -1,26 +1,40 @@
-import {checkLesson} from './daily-reading.js?v=V7_4_6';
-import {sentenceIdentity} from './data-merge.js?v=V7_4_6';
+import {createLearningIndex,lessons,mergeLessons} from './learning-index.js?v=V7_4_7';
+import {checkLesson} from './daily-reading.js?v=V7_4_7';
+import {sentenceIdentity} from './data-merge.js?v=V7_4_7';
 export function createDataStore({AppStorage,getGemini,getStudyStreak,recordStudyActivity,STUDY_ACTIVITY_TYPES,STUDY_DAYS_CSV_HEADER,todayStr}) {
   const StudyStreak=new Proxy({}, {get(_target,key){const value=getStudyStreak()[key];return typeof value==='function'?value.bind(getStudyStreak()):value;}});
   const Gemini=new Proxy({}, {get(_target,key){return getGemini()[key];}});
   const cache=new Map();
-  function readArray(key) {
+  function cachedRows(key) {
     const raw=AppStorage.getItem(key)||'[]';let entry=cache.get(key);
     if(!entry||entry.raw!==raw){const value=JSON.parse(raw);entry={raw,value:Array.isArray(value)?value:[]};cache.set(key,entry);}
+    return entry.value;
+  }
+  function readArray(key){
     // Callers edit arrays before saving; never leak a mutable cached reference.
-    return structuredClone(entry.value);
+    return structuredClone(cachedRows(key));
   }
 const store = {
   getWords() { try { return readArray('vocabWords'); } catch { return []; } },
   saveWords(words) { AppStorage.setItem('vocabWords', JSON.stringify(words)); },
   addWord(word) {
     const words = this.getWords();
-    const newWord = { id: Date.now().toString(), english: word.english.trim().toLowerCase(), partOfSpeech: word.partOfSpeech || '', chinese: word.chinese.trim(), phonetic: word.phonetic || '', wrongCount: 0, createdAt: todayStr(), frequencyWeight: 1 };
+    const newWord = { id: Date.now().toString(), english: word.english.trim().toLowerCase(), partOfSpeech: word.partOfSpeech || '', chinese: word.chinese.trim(), phonetic: word.phonetic || '', wrongCount: 0, createdAt: todayStr(), frequencyWeight: 1, source:word.source||'manual' };
     words.push(newWord); this.saveWords(words); return newWord;
   },
   updateWord(id, data) {
     const words = this.getWords(); const idx = words.findIndex(w => w.id === id);
     if (idx !== -1) { words[idx] = { ...words[idx], ...data }; this.saveWords(words); return words[idx]; }
+  },
+  finishSpelling(quiz,wrong,pending){
+    const ids=new Set(quiz.map(w=>w.id)),miss=new Set(wrong.map(w=>w.id));
+    const rows=this.getWords();
+    for(const w of rows)if(ids.has(w.id)){
+      w.attempts=(w.attempts||0)+1;
+      w.misses=(w.misses||0)+Number(miss.has(w.id));
+      if(pending.has(String(w.id)))w.wrongCount=(Number(w.wrongCount)||0)+1;
+    }
+    this.saveWords(rows);
   },
   incrementWrongCounts(ids) {
     const pending = new Set((ids || []).map(id => String(id)));
@@ -39,7 +53,7 @@ const store = {
   getHistory() { try { return readArray('practiceHistory'); } catch { return []; } },
   saveHistory(h) { AppStorage.setItem('practiceHistory', JSON.stringify(h)); },
   // ── Reading Quiz History ──
-  getReadingQuizHistory() { try { return readArray('readingQuizHistory'); } catch { return []; } },
+  ...createLearningIndex(AppStorage,cachedRows,todayStr,sentenceIdentity),
   saveReadingQuizHistory(arr) { AppStorage.setItem('readingQuizHistory', JSON.stringify(arr)); },
   addReadingQuizSession(entry) {
     const history = this.getReadingQuizHistory();
@@ -69,7 +83,7 @@ const store = {
     const header = ['日期','分數','正確題數','總題數','使用單字','文章','題目結果','時間戳'];
     const rows = [];
     history.forEach(h => {
-      if(h.dailyArticle)rows.push([h.date,'','','','',h.dailyArticle.title,JSON.stringify({dailyArticle:h.dailyArticle}),''].map(v=>'"'+String(v).replace(/"/g,'""')+'"'));
+      for(const dailyArticle of lessons(h))rows.push([h.date,'','','','',dailyArticle.title,JSON.stringify({dailyArticle}),''].map(v=>'"'+String(v).replace(/"/g,'""')+'"'));
       (h.sessions || []).forEach(s => {
         const words = (s.words || []).map(w => w.english || w.word || '').filter(Boolean).join(';');
         const qa = JSON.stringify({ questions: s.questions || [], answers: s.answers || {}, articleZh: s.articleZh || '' });
@@ -102,7 +116,9 @@ const store = {
       let qa = {}; try { qa = qaRaw ? JSON.parse(qaRaw) : {}; } catch { qa = {}; }
       if(qa.dailyArticle){
         const a=checkLesson(qa.dailyArticle);if(a.date!==date||typeof a.url!=='string'||typeof a.source!=='string'||!Array.isArray(a.saved))throw Error('教材記錄格式不符');
-        const g=history.find(x=>x.date===date);if(!g){history.unshift({date,sessions:[],dailyArticle:a});added++;}else if(!g.dailyArticle){g.dailyArticle=a;added++;}else if(g.dailyArticle.body===a.body){g.dailyArticle.saved=[...new Set([...g.dailyArticle.saved,...a.saved])];g.dailyArticle.completed||=a.completed;}continue;
+        let g=history.find(x=>x.date===date);
+        if(!g){g={date,sessions:[]};history.unshift(g);}
+        added+=mergeLessons(g,{dailyArticle:a});continue;
       }
       const words = wordsStr ? wordsStr.split(';').map(w => ({ english: w.trim(), chinese: '', partOfSpeech: '' })).filter(w => w.english) : [];
       const key = String(ts) + '|' + article.slice(0, 40);
@@ -254,7 +270,7 @@ const store = {
     if (idx === -1) b.push(id); else b.splice(idx, 1);
     this.saveBoostedWords(b); return idx === -1;
   },
-  isBoosted(id) { return this.getBoostedWords().includes(id); },
+
   getTodaySentence() {
     try { const s = JSON.parse(AppStorage.getItem('todaySentence') || 'null'); return (s && s.date === todayStr()) ? s : null; }
     catch { return null; }
@@ -341,9 +357,9 @@ const store = {
     const ai = this.getTodaySentence();
     if (ai) return ai;
     // 2. Filter all imported sentences matching today, pick one at random
-    const todayImported = this.getImportedSentences().filter(s => s.date === today);
+    const todayImported = cachedRows("importedSentences").filter(s => s.date === today);
     if (todayImported.length > 0) {
-      return todayImported[Math.floor(Math.random() * todayImported.length)];
+      return structuredClone(todayImported[Math.floor(Math.random() * todayImported.length)]);
     }
     return null;
   },
@@ -400,7 +416,7 @@ const store = {
         if (cols[4]) existing.wrongCount = parseInt(cols[4]) || 0;
         if (cols[6]) existing.frequencyWeight = parseInt(cols[6]) || 1;
       } else {
-        words.push({ id: (Date.now() + i).toString(), english, partOfSpeech, chinese, phonetic: (cols[3]||'').trim(), wrongCount: parseInt(cols[4])||0, createdAt: (cols[5]||'').trim()||todayStr(), frequencyWeight: parseInt(cols[6])||1 });
+        words.push({ id: (Date.now() + i).toString(), source:'csv', english, partOfSpeech, chinese, phonetic: (cols[3]||'').trim(), wrongCount: parseInt(cols[4])||0, createdAt: (cols[5]||'').trim()||todayStr(), frequencyWeight: parseInt(cols[6])||1 });
         wordIndex.set(english,words[words.length-1]); added++;
       }
     }

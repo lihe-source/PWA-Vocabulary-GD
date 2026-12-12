@@ -51,7 +51,7 @@ export function decorateControls(root) {
 
 export function groupSettings(container, storage) {
   const wrap=container.querySelector('.settings-wrap');if(!wrap||wrap.querySelector('.settings-group'))return;
-  const specs=[['system','系統更新'],['account','帳號與同步'],['data','資料管理'],['appearance','外觀與音效'],['notifications','通知提醒']];
+  const specs=[['account','帳號與雲端同步'],['practice','練習與音效'],['reading','閱讀設定'],['ai','AI 設定'],['notifications','通知提醒'],['data','資料管理'],['appearance','外觀主題'],['system','系統更新']];
   const groups=new Map(specs.map(([id,title])=>{
     const group=document.createElement('details');group.className='settings-group';group.id='settings-'+id;
     group.open=storage.getItem('settingsGroup:'+id)==='open'||(storage.getItem('settingsGroup:'+id)==null&&['account','system'].includes(id));
@@ -64,7 +64,7 @@ export function groupSettings(container, storage) {
   for(const child of [...wrap.children]) {
     if(child.classList.contains('settings-section-label')) {
       const label=child.textContent.trim();
-      destination=/版本資訊/.test(label)?'system':/主題|音效/.test(label)?'appearance':/提醒/.test(label)?'notifications':/匯出|資料狀態/.test(label)?'data':'account';
+      destination=/版本資訊/.test(label)?'system':/主題/.test(label)?'appearance':/音效|練習偏好/.test(label)?'practice':/閱讀偏好/.test(label)?'reading':/Gemini/.test(label)?'ai':/提醒/.test(label)?'notifications':/匯出|資料狀態/.test(label)?'data':'account';
       section=document.createElement('section');section.className='settings-section';
       groups.get(destination).body.append(section);
     }

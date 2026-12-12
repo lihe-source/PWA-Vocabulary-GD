@@ -74,7 +74,7 @@ function containsCollections(local, cloud) {
       .some(cloudWrong => String(cloudWrong?.english || '').toLowerCase() === String(localWrong?.english || '').toLowerCase()))
   );
   const sessionsContained = (localGroups, cloudGroups) => includesByKey(localGroups, cloudGroups,
-    group => String(group?.date || ''), (a, b) => (!a.dailyArticle || stable(a.dailyArticle)===stable(b.dailyArticle)) && includesByKey(safeArray(a?.sessions), safeArray(b?.sessions),
+    group => String(group?.date || ''), (a, b) => (!a.dailyArticle || stable(a.dailyArticle)===stable(b.dailyArticle) && safeArray(a.dailyVariants).every(x=>safeArray(b.dailyVariants).some(y=>stable(x)===stable(y)))) && includesByKey(safeArray(a?.sessions), safeArray(b?.sessions),
       (session, i) => keyOf(session, `${stable(session).slice(0, 160)}:${i}`),
       (localSession, cloudSession) => stable(localSession) === stable(cloudSession)));
   const studyDays = includesByKey(local.studyDays, cloud.studyDays, day => String(day?.date || ''), (a, b) =>
@@ -130,7 +130,7 @@ export const BackupSchema = {
       practice: c.history.length,
       boosted: c.boosted.length,
       reading,
-      dailyReadings:c.readingQuizHistory.filter(g=>g?.dailyArticle).length,
+      dailyReadings:c.readingQuizHistory.reduce((n,g)=>n+(g?.dailyArticle?1+safeArray(g.dailyVariants).length:0),0),
       essay,
       aiAsk: c.aiAskHistory.length,
       studyDays: c.studyDays.length

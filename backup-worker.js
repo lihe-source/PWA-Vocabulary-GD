@@ -1,7 +1,7 @@
-import { BackupSchema } from './backup-schema.js?v=V7_4_6';
-import { COLLECTION_STORAGE,parseRawCollections,mergeCollections } from './data-merge.js?v=V7_4_6';
-import { createDataStore } from './data-store.js?v=V7_4_6';
-import { StudyStreakManager,STUDY_ACTIVITY_TYPES,STUDY_DAYS_CSV_HEADER } from './study-streak.js?v=V7_4_6';
+import { BackupSchema } from './backup-schema.js?v=V7_4_7';
+import { COLLECTION_STORAGE,parseRawCollections,mergeCollections } from './data-merge.js?v=V7_4_7';
+import { createDataStore } from './data-store.js?v=V7_4_7';
+import { StudyStreakManager,STUDY_ACTIVITY_TYPES,STUDY_DAYS_CSV_HEADER } from './study-streak.js?v=V7_4_7';
 
 function memoryStore(raw) {
   const values=new Map(Object.entries(raw || {}).map(([name,text])=>[COLLECTION_STORAGE[name]||name,text]));

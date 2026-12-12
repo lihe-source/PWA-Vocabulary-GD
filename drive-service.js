@@ -1,4 +1,4 @@
-import {COLLECTION_STORAGE} from './data-merge.js?v=V7_4_6';
+import {COLLECTION_STORAGE} from './data-merge.js?v=V7_4_7';
 export function createDriveService({AppStorage,BackupSchema,BackupWorker,StudyStreak,getStudyHistorySources,getOrCreateVocabularyDeviceId,mergeStudyDays,Tasks,netRequest,refreshStudyStreakUI,yieldForUI,DB,APP_DISPLAY_VERSION}) {
 const service = {
   _token: null,
@@ -217,7 +217,7 @@ const service = {
   },
 
   async silentRefresh({ noUi = false } = {}) {
-    // V7.4.6: prompt:'none' is used only for best-effort reconnects that must
+    // V7.4.7: prompt:'none' is used only for best-effort reconnects that must
     // never interrupt the user with Google's account/consent dialog.
     await this._requestToken({
       promptMode: noUi ? 'none' : '',
@@ -300,7 +300,7 @@ const service = {
     };
   },
 
-  _rawCollections() {return Object.fromEntries(Object.entries(COLLECTION_STORAGE).map(([name,key])=>[name,AppStorage.getItem(key)||'[]']));},
+  _rawCollections() {return Object.fromEntries(Object.entries(COLLECTION_STORAGE).map(([name,key])=>[name,key==='readingQuizHistory' && DB.getReadingQuizHistory ? JSON.stringify(DB.getReadingQuizHistory()) : AppStorage.getItem(key)||'[]']));},
   async _buildPayload() {return (await BackupWorker.prepareRaw(this._rawCollections(),{appVersion:APP_DISPLAY_VERSION,deviceId:this._getDeviceId(),revision:Date.now()})).payload;},
   async _buildRecoveryPayload() {return this._buildPayload();},
   async previewMerge(data) {return BackupWorker.merge(this._rawCollections(),BackupSchema.normalize(data),'merge',Number(data.schemaVersion)||0,true);},
